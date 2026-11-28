@@ -366,7 +366,12 @@ maak 's ochtends in Secret Swell schermafbeeldingen van Ouddorp en/of de Maasvla
               className="text-xs font-bold px-3 py-2 rounded-xl bg-white border border-cyan-600 text-cyan-800 flex items-center gap-1.5 cursor-pointer disabled:opacity-60"><FileText className="w-3.5 h-3.5" /> Rapport (HTML)</button>
             <button onClick={() => download(`nzsurf-audit-vergelijkingen-${stamp}.csv`, toCsv(exportRows(condPairs)), 'text/csv;charset=utf-8')}
               className="text-xs font-bold px-3 py-2 rounded-xl bg-slate-900 text-white flex items-center gap-1.5 cursor-pointer"><Download className="w-3.5 h-3.5" /> Vergelijkingen (CSV, gefilterd)</button>
-            <button onClick={() => download(`nzsurf-audit-ruw-${stamp}.json`, JSON.stringify({ forecasts, observations }, null, 1), 'application/json')}
+            <button onClick={async () => {
+              // Webcammetingen (Maasvlakte, alle) erbij: de waarheid aan het strand. Zonder het voorbeeldplaatje.
+              let webcam: unknown[] = [], webcamError: string | undefined;
+              try { webcam = (await loadWebcamMeasurements()).map(({ thumb, ...m }) => m); } catch (e: any) { webcamError = e?.message || String(e); }
+              download(`nzsurf-audit-ruw-${stamp}.json`, JSON.stringify({ spotId, forecasts, observations, webcam, ...(webcamError ? { webcamError } : {}) }, null, 1), 'application/json');
+            }}
               className="text-xs font-bold px-3 py-2 rounded-xl bg-white border border-slate-300 text-slate-800 flex items-center gap-1.5 cursor-pointer"><Download className="w-3.5 h-3.5" /> Ruwe data (JSON)</button>
           </div>
           <p className="text-[10px] text-slate-500">Het rapport (PDF/HTML) gaat altijd over alle gemeten data van Ouddorp en de Maasvlakte; de periode en filters hierboven gelden alleen voor dit scherm en de CSV-exports.</p>
