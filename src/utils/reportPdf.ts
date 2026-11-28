@@ -1,8 +1,9 @@
 // HTML-rapport → PDF (A4), in de app en op de website, zonder server.
 //
-// Het rapport wordt in een onzichtbaar frame op A4-breedte opgemaakt, als één beeld
-// vastgelegd (html2canvas) en in pagina's geknipt. Knippen gebeurt alleen tussen
-// blokken (alinea's, grafieken, tabelrijen), zodat niets doormidden gaat.
+// Het rapport wordt in een onzichtbaar frame op A4-breedte opgemaakt, vastgelegd
+// (html2canvas) en in pagina's geknipt. Knippen gebeurt alleen tussen
+// blokken (alinea's, grafieken, tabelrijen), zodat niets doormidden gaat. Vastleggen gebeurt
+// in stukken van ±5 pagina's: één beeld van het hele rapport is te groot voor de browser.
 // De bibliotheken worden pas geladen als iemand op de PDF-knop tikt.
 
 const PAGE_W = 794;               // A4 bij 96 dpi
@@ -70,33 +71,50 @@ export async function htmlToPdfBase64(html: string, onStatus?: (s: string) => vo
     const sorted = [...cuts].filter(c => c > 0).sort((a, b) => a - b);
     const total = Math.ceil(doc.body.scrollHeight);
 
-    onStatus?.('vastleggen…');
-    const scale = 2;
-    const canvas = await html2canvas(doc.body, { scale, backgroundColor: '#ffffff', windowWidth: PAGE_W, useCORS: true, logging: false });
+    // Vastleggen in stukken: één beeld van het hele rapport wordt te groot (60+ pagina's ≈
+    // 130.000 px hoog). Browsers geven dan zonder foutmelding een wit canvas → lege PDF.
+    // Schaal 1,5 (±144 dpi, scherp genoeg voor tekst) en stukken van 7000 css-px: ±10.500 × 1.200 px,
+    // onder de canvasgrenzen van Android en iOS (16.384 px hoog, ±16,7 miljoen pixels).
+    const scale = 1.5;
+    const CHUNK_H = 7000;
+    const bodyAbsTop = doc.body.getBoundingClientRect().top + (frame.contentWindow?.scrollY || 0);
+    let chunk: { top: number; h: number; canvas: HTMLCanvasElement } | null = null;
+    const ensureChunk = async (from: number, need: number) => {
+      if (chunk && from >= chunk.top && from + need <= chunk.top + chunk.h) return chunk;
+      const h = Math.min(CHUNK_H, total - from);
+      onStatus?.(`vastleggen… ${Math.min(99, Math.round((100 * from) / total))}%`);
+      const canvas = await html2canvas(doc.body, {
+        scale, backgroundColor: '#ffffff', windowWidth: PAGE_W, windowHeight: total,
+        y: bodyAbsTop + from, height: h, useCORS: true, logging: false,
+      });
+      chunk = { top: from, h, canvas };
+      return chunk;
+    };
 
-    onStatus?.('pagina’s maken…');
     const pdf = new jsPDF({ unit: 'px', format: [PAGE_W, PAGE_H], orientation: 'portrait', hotfixes: ['px_scaling'], compress: true });
     let y = 0, page = 0;
     while (y < total - 2) {
+      const c = await ensureChunk(y, Math.min(CONTENT_H, total - y));
       // Knip bij het laatste veilige punt binnen de pagina; anders hard op de paginahoogte.
       const limit = y + CONTENT_H;
-      let cut = sorted.filter(c => c > y + 40 && c <= limit).pop() ?? Math.min(limit, total);
+      let cut = sorted.filter(k => k > y + 40 && k <= limit).pop() ?? Math.min(limit, total);
       // De opmaak in html2canvas kan een paar pixels verschuiven t.o.v. de meting: schuif het
       // knippunt omhoog naar de dichtstbijzijnde volledig witte rij, zodat er geen tekst doormidden gaat.
-      if (cut < total) cut = whiteRowAbove(canvas, cut, scale, Math.max(y + 40, cut - 60));
+      if (cut < total) cut = c.top + whiteRowAbove(c.canvas, cut - c.top, scale, Math.max(y + 40, cut - 60) - c.top);
       const h = Math.max(1, cut - y);
       const slice = document.createElement('canvas');
-      slice.width = canvas.width; slice.height = Math.ceil(h * scale);
+      slice.width = c.canvas.width; slice.height = Math.ceil(h * scale);
       const ctx = slice.getContext('2d')!;
       ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, slice.width, slice.height);
-      ctx.drawImage(canvas, 0, Math.floor(y * scale), canvas.width, Math.ceil(h * scale), 0, 0, slice.width, slice.height);
+      ctx.drawImage(c.canvas, 0, Math.floor((y - c.top) * scale), c.canvas.width, Math.ceil(h * scale), 0, 0, slice.width, slice.height);
       if (page > 0) pdf.addPage([PAGE_W, PAGE_H], 'portrait');
-      pdf.addImage(slice.toDataURL('image/jpeg', 0.9), 'JPEG', 0, MARGIN, PAGE_W, h);
+      pdf.addImage(slice.toDataURL('image/jpeg', 0.82), 'JPEG', 0, MARGIN, PAGE_W, h);
       page++;
       pdf.setFontSize(8); pdf.setTextColor(120);
       pdf.text(`${page}`, PAGE_W - MARGIN, PAGE_H - 14, { align: 'right' });
       y = cut;
     }
+    onStatus?.('pagina’s maken…');
     return pdf.output('datauristring').split(',')[1];
   } finally {
     frame.remove();
