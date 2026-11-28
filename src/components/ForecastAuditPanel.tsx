@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { collection, getDocs, query, where } from 'firebase/firestore';
 import { Download, Loader2, Trophy, Filter, Camera, Eye } from 'lucide-react';
 import { db } from '../lib/firebase';
@@ -74,6 +74,8 @@ export function ForecastAuditPanel({ spots = [], user }: { spots?: SurfSpot[]; u
   const [minWave, setMinWave] = useState(0);
   const [forecasts, setForecasts] = useState<AuditForecastDoc[] | null>(null);
   const [observations, setObservations] = useState<AuditObsDoc[]>([]);
+  // Ongefilterd zoals in Firestore (met golfrichting, zonder windomrekening): voor de ruwe export.
+  const rawRef = useRef<{ forecasts: AuditForecastDoc[]; observations: AuditObsDoc[]; v2: AuditForecastDoc[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Spotrapporten: de echte strandtoets ("Hoe is het om te surfen?") en de foto-schatting.
   const [reports, setReports] = useState<SpotReportLike[] | null>(null);
@@ -102,13 +104,16 @@ export function ForecastAuditPanel({ spots = [], user }: { spots?: SurfSpot[]; u
         ]);
         if (cancelled) return;
         // Alleen de gekozen spot (oude documenten zonder spotId horen bij Ouddorp).
-        const fc = auditView(fcSnap.docs.map(d => d.data() as AuditForecastDoc)
-          .filter(f => (f.spotId || 'ouddorp-p-noordweg') === spotId), spotId);
-        const obs = cleanObservations(obsSnap.docs.map(d => d.data() as AuditObsDoc));
+        const rawFc = fcSnap.docs.map(d => d.data() as AuditForecastDoc)
+          .filter(f => (f.spotId || 'ouddorp-p-noordweg') === spotId);
+        const rawObs = obsSnap.docs.map(d => d.data() as AuditObsDoc);
+        const fc = auditView(rawFc, spotId);
+        const obs = cleanObservations(rawObs);
         // NzSurf v2: open modellen afgesteld op metingen, per ophaaldag berekend met alleen
         // de kennis van vóór dat moment (zie utils/forecastV2.ts). Vervangt hybride en concept.
         let v2: AuditForecastDoc[] = [];
         try { v2 = buildV2Docs(fc, obs); } catch (e) { console.warn('NzSurf v2 niet berekend', e); }
+        rawRef.current = { forecasts: rawFc, observations: rawObs, v2 };
         setForecasts([...fc, ...v2]);
         setObservations(obs);
       } catch (e: any) {
@@ -370,7 +375,12 @@ maak 's ochtends in Secret Swell schermafbeeldingen van Ouddorp en/of de Maasvla
               // Webcammetingen (Maasvlakte, alle) erbij: de waarheid aan het strand. Zonder het voorbeeldplaatje.
               let webcam: unknown[] = [], webcamError: string | undefined;
               try { webcam = (await loadWebcamMeasurements()).map(({ thumb, ...m }) => m); } catch (e: any) { webcamError = e?.message || String(e); }
-              download(`nzsurf-audit-ruw-${stamp}.json`, JSON.stringify({ spotId, forecasts, observations, webcam, ...(webcamError ? { webcamError } : {}) }, null, 1), 'application/json');
+              // Echt ruw: Firestore-documenten zoals opgeslagen (incl. golfrichting en alle extra velden),
+              // plus de achteraf nagerekende v2 als aparte, gemarkeerde documenten.
+              const raw = rawRef.current;
+              const exportForecasts = raw ? [...raw.forecasts, ...raw.v2.map(f => ({ ...f, recomputed: true }))] : forecasts;
+              const exportObs = raw ? raw.observations : observations;
+              download(`nzsurf-audit-ruw-${stamp}.json`, JSON.stringify({ spotId, exportedAt: new Date().toISOString(), forecasts: exportForecasts, observations: exportObs, webcam, ...(webcamError ? { webcamError } : {}) }, null, 1), 'application/json');
             }}
               className="text-xs font-bold px-3 py-2 rounded-xl bg-white border border-slate-300 text-slate-800 flex items-center gap-1.5 cursor-pointer"><Download className="w-3.5 h-3.5" /> Ruwe data (JSON)</button>
           </div>

@@ -18,7 +18,7 @@ import { DEFAULT_SPOTS } from '../src/constants';
 import { SPOT_CATALOG, toSurfSpot } from '../src/data/spotCatalog';
 import type { ForecastData, SurfSpot } from '../src/types';
 import { fetchForecast } from '../src/services/weatherService';
-import { chanceFactors, withAreaDefaults } from '../src/utils/spotKnowledge';
+import { chanceFactors, effectiveExposure, withAreaDefaults } from '../src/utils/spotKnowledge';
 import { applyV2WithCal, pickCalibration, type Cal } from '../src/services/v2Core';
 import { plausibleObs } from '../src/utils/forecastAudit';
 import { parseSurfnerdMarkdown, parseWompy } from '../src/utils/siteParsers';
@@ -71,6 +71,15 @@ export interface AuditPoint {
   surfMin?: number; // brekende golf (Surfline e.d.), m
   surfMax?: number;
   rating?: string;  // kwaliteitslabel van de bron
+  // Golfspectrum opgesplitst (Open-Meteo marine, sinds nov 2026; leeg als het model het niet levert).
+  tpPeak?: number;                                   // piekperiode totale zee, s
+  swellHs?: number; swellDir?: number; swellTp?: number; swellTpPeak?: number;  // primaire swell
+  wwHs?: number; wwDir?: number; wwTp?: number; wwTpPeak?: number;              // windgolven
+  swell2Hs?: number; swell2Dir?: number; swell2Tp?: number;                     // tweede swell
+  // Alleen NzSurf: alle tussenstappen van de strandvertaling en de kans.
+  exp?: number;      // berekende blootstelling uit de swellrichting (0–1)
+  expUsed?: number;  // gebruikte blootstelling (na ondergrens van de spot)
+  tideLevel?: number; tideFactor?: number; windQ?: number; windType?: string;
 }
 
 export interface SourceResult {
@@ -81,6 +90,9 @@ export interface SourceResult {
   note?: string;
   algoVersion?: string;      // live v2: versie van de regels
   calibrationAsOf?: string;  // live v2: tot wanneer de kalibratie geleerd heeft
+  // Welke rastercel het model echt gebruikte (Open-Meteo geeft die terug). Een landcel
+  // geeft te weinig wind; zo is achteraf te zien waarom een bron afwijkt.
+  grid?: Record<string, { lat?: number; lng?: number; elevation?: number; cell?: string }>;
 }
 
 const runAt = new Date();
@@ -117,6 +129,12 @@ const nzPoint = (spot: SurfSpot) => (f: ForecastData) => clean<AuditPoint>({
   chance: f.surfChance,
   tide: round(f.tideHeight),
   why: chanceFactors(spot, f), // waarom de kans is wat hij is (voor de diagnose van missers)
+  exp: round(f.swellExposure),
+  expUsed: typeof f.swellExposure === 'number' ? round(effectiveExposure(spot, f.swellExposure)) : undefined,
+  tideLevel: round(f.tideLevel),
+  tideFactor: round(f.tideFactor),
+  windQ: round(f.windQuality, 0),
+  windType: f.windType,
 });
 
 // v1-verwachting één keer per spot ophalen; v1 en live v2 gebruiken dezelfde.
@@ -129,14 +147,17 @@ async function collectNzSurf(spot: SurfSpot): Promise<SourceResult> {
     // NzSurf rekent sinds nov 2026 elk uur (daarvoor 3-uursblokken op NL-tijd).
     .filter(p => p.lead >= -1 && p.lead <= HORIZON_HOURS);
   return { source: 'nzsurf', label: 'NzSurf v1 (basis)', kind: 'nzsurf', points,
-    note: fc[0]?.tideSource ? `getij: ${fc[0].tideSource}` : undefined };
+    note: fc[0]?.tideSource ? `getij: ${fc[0].tideSource}` : undefined, algoVersion: V1_ALGO_VERSION };
 }
 
 // ── Bron: NzSurf v2 zoals de app hem nu toont ───────────────────────────────
 // Zelfde v1-basis, zelfde kalibratie uit Firestore (v2Calibration), zelfde functie als de
 // app (applyV2WithCal). Zo legt de audit vast wat gebruikers echt zagen, met versie en
 // kalibratiedatum; de "v2" in het rapport is achteraf nagerekend.
-export const V2_ALGO_VERSION = 'v2-l1-2026-10';
+// Ophogen bij elke wijziging van de regels, zodat de audit voor en na kan scheiden.
+// 2026-11b: ondergrens blootstelling Maasvlakte 0,35 en geleidelijke grootte-factor (0,15–0,30 m).
+export const V2_ALGO_VERSION = 'v2-l1-2026-11b';
+export const V1_ALGO_VERSION = 'v1-2026-11b';
 async function collectNzSurfV2Live(spot: SurfSpot, db: Firestore | null): Promise<SourceResult | null> {
   if (!db) return null;
   const cals = (await db.collection('v2Calibration').get()).docs.map(d => d.data() as Cal);
@@ -152,8 +173,11 @@ async function collectNzSurfV2Live(spot: SurfSpot, db: Firestore | null): Promis
 // ── Bron: losse modellen via Open-Meteo ─────────────────────────────────────
 // Golfmodel + windmodel van dezelfde familie. Ontbreekt een van de twee, dan
 // slaan we de rest wel op.
-const MODEL_FAMILIES: { source: string; label: string; wave?: string; wind?: string }[] = [
+const MODEL_FAMILIES: { source: string; label: string; wave?: string; wind?: string; cell?: 'land' | 'sea' | 'nearest' }[] = [
   { source: 'ecmwf', label: 'ECMWF (WAM + IFS)', wave: 'ecmwf_wam025', wind: 'ecmwf_ifs025' },
+  // Audit 28-11-2026: ECMWF-wind was structureel 0,47× de meting. Open-Meteo kiest standaard
+  // een landcel; op 0,25° kan dat het land achter de Maasvlakte zijn. Zelfde model, zeecel ernaast.
+  { source: 'ecmwf-sea', label: 'ECMWF IFS (wind, zeecel)', wind: 'ecmwf_ifs025', cell: 'sea' },
   { source: 'dwd', label: 'DWD (EWAM + ICON)', wave: 'ewam', wind: 'icon_seamless' },
   { source: 'meteofrance', label: 'Météo-France (MFWAM + Arpège/Arome)', wave: 'meteofrance_wave', wind: 'meteofrance_seamless' },
   { source: 'gfs', label: 'NOAA GFS (wave + wind)', wave: 'ncep_gfswave016,ncep_gfswave025', wind: 'gfs_seamless' },
@@ -164,6 +188,8 @@ const MODEL_FAMILIES: { source: string; label: string; wave?: string; wind?: str
 async function collectModel(fam: typeof MODEL_FAMILIES[number], spot: SurfSpot): Promise<SourceResult> {
   const { lat, lng } = spot;
   const notes: string[] = [];
+  const grid: NonNullable<SourceResult['grid']> = {};
+  const cellOf = (d: any, cell?: string) => ({ lat: round(d?.latitude, 4), lng: round(d?.longitude, 4), elevation: round(d?.elevation, 1), cell });
   const byTime = new Map<string, AuditPoint>();
   const at = (iso: string) => {
     const t = new Date(iso + 'Z').toISOString();
@@ -187,14 +213,34 @@ async function collectModel(fam: typeof MODEL_FAMILIES[number], spot: SurfSpot):
         p.tp = round(tp[i], 1);
         p.dir = round(d.hourly.wave_direction[i], 0);
       });
+      grid.wave = cellOf(d);
       if (waveModel !== fam.wave) notes.push(`golfmodel: ${waveModel}`);
+      // Opgesplitst spectrum (swell / windgolven / tweede swell), apart opgevraagd: levert een
+      // model een veld niet, dan mislukt alleen dit deel en blijft de totale zee staan.
+      try {
+        const s = await getJson(`https://marine-api.open-meteo.com/v1/marine?latitude=${lat}&longitude=${lng}` +
+          `&hourly=${SPECTRUM_FIELDS.map(f => f.api).join(',')}&models=${waveModel}&timezone=GMT&forecast_days=8`);
+        let n = 0;
+        (s.hourly?.time || []).forEach((iso: string, i: number) => {
+          const t = new Date(iso + 'Z').toISOString();
+          const p = byTime.get(t);
+          if (!p) return;
+          for (const f of SPECTRUM_FIELDS) {
+            const v = round(s.hourly?.[f.api]?.[i], f.dec);
+            if (v !== undefined) { (p as any)[f.key] = v; n++; }
+          }
+        });
+        if (!n) notes.push(`spectrum ${waveModel}: geen waarden`);
+      } catch (e: any) { notes.push(`spectrum ${waveModel}: ${e.message.slice(0, 120)}`); }
       break;
     } catch (e: any) { notes.push(`golfmodel ${waveModel}: ${e.message}`); }
   }
   if (fam.wind) {
     try {
       const d = await getJson(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}` +
-        `&hourly=wind_speed_10m,wind_direction_10m,wind_gusts_10m&wind_speed_unit=kn&models=${fam.wind}&timezone=GMT&forecast_days=8`);
+        `&hourly=wind_speed_10m,wind_direction_10m,wind_gusts_10m&wind_speed_unit=kn&models=${fam.wind}&timezone=GMT&forecast_days=8` +
+        (fam.cell ? `&cell_selection=${fam.cell}` : ''));
+      grid.wind = cellOf(d, fam.cell || 'land');
       d.hourly.time.forEach((iso: string, i: number) => {
         const p = at(iso);
         p.windKn = round(d.hourly.wind_speed_10m[i], 1);
@@ -205,8 +251,25 @@ async function collectModel(fam: typeof MODEL_FAMILIES[number], spot: SurfSpot):
   }
   const points = [...byTime.values()].map(p => clean(p)).filter(p => keep(p.t)
     && (p.hs !== undefined || p.windKn !== undefined));
-  return { source: fam.source, label: fam.label, kind: 'model', points, note: notes.join(' | ') || undefined };
+  return { source: fam.source, label: fam.label, kind: 'model', points, note: notes.join(' | ') || undefined,
+    grid: Object.keys(grid).length ? grid : undefined };
 }
+
+// Velden van het opgesplitste golfspectrum (Open-Meteo marine).
+const SPECTRUM_FIELDS: { api: string; key: keyof AuditPoint; dec: number }[] = [
+  { api: 'wave_peak_period', key: 'tpPeak', dec: 1 },
+  { api: 'swell_wave_height', key: 'swellHs', dec: 2 },
+  { api: 'swell_wave_direction', key: 'swellDir', dec: 0 },
+  { api: 'swell_wave_period', key: 'swellTp', dec: 1 },
+  { api: 'swell_wave_peak_period', key: 'swellTpPeak', dec: 1 },
+  { api: 'wind_wave_height', key: 'wwHs', dec: 2 },
+  { api: 'wind_wave_direction', key: 'wwDir', dec: 0 },
+  { api: 'wind_wave_period', key: 'wwTp', dec: 1 },
+  { api: 'wind_wave_peak_period', key: 'wwTpPeak', dec: 1 },
+  { api: 'secondary_swell_wave_height', key: 'swell2Hs', dec: 2 },
+  { api: 'secondary_swell_wave_direction', key: 'swell2Dir', dec: 0 },
+  { api: 'secondary_swell_wave_period', key: 'swell2Tp', dec: 1 },
+];
 
 // ── Bron: Stormglass (optioneel, API-sleutel) ───────────────────────────────
 async function collectStormglass(spot: SurfSpot): Promise<SourceResult | null> {
@@ -322,7 +385,10 @@ async function collectWompy(slug: string): Promise<SourceResult> {
 
 // ── Metingen: Rijkswaterstaat (Lichteiland Goeree e.o.) ─────────────────────
 // RWS heeft twee generaties webservices; we proberen beide en loggen wat werkt.
-export interface ObsPoint { t: string; hs?: number; tm02?: number; dir?: number; windKn?: number; windDir?: number; level?: number }
+export interface ObsPoint {
+  t: string; hs?: number; tm02?: number; dir?: number; windKn?: number; windDir?: number; level?: number;
+  extra?: Record<string, number>; // alle overige RWS-grootheden, ruw: '<code>_<post>' → uurgemiddelde
+}
 
 const RWS_VARIANTS = [
   { name: 'ddl-2025', base: 'https://ddapi20-waterwebservices.rijkswaterstaat.nl', catalog: '/METADATASERVICES/OphalenCatalogus', obs: '/ONLINEWAARNEMINGENSERVICES/OphalenWaarnemingen' },
@@ -407,7 +473,7 @@ async function fetchRwsSeries(variant: typeof RWS_VARIANTS[number], station: { c
   return out;
 }
 
-async function collectObservations(): Promise<{ variant: string; stations: string[]; days: Record<string, ObsPoint[]> } | null> {
+async function collectObservations(): Promise<{ variant: string; stations: string[]; days: Record<string, ObsPoint[]>; extraUnits: Record<string, string> } | null> {
   const to = new Date(); to.setUTCMinutes(0, 0, 0);
   // Standaard 48 u; AUDIT_OBS_HOURS (max 14 dagen) om gaten achteraf aan te vullen.
   const hours = Math.min(336, Math.max(24, Number(process.env.AUDIT_OBS_HOURS) || 48));
@@ -460,11 +526,47 @@ async function collectObservations(): Promise<{ variant: string; stations: strin
         } catch (e: any) { console.log(`[RWS] ${p.code}@${st.code} mislukt: ${e.message}`); }
       }
       if (!hourly.size) continue;
+      // Alle overige grootheden van de gebruikte posten (Hmax, H1/3, spectrumbanden, windstoot,
+      // golfrichtingsspreiding …) ook bewaren, ruw als uurgemiddelde in `extra`. Zo is later te
+      // toetsen wat we nu nog niet gebruiken, zonder te weten welke codes RWS precies levert.
+      const extraUnits: Record<string, string> = {};
+      const usedStations = [...new Set([...used].map(u => u.split('@')[1]))];
+      const known = new Set([...used]);
+      let budget = 60; // max. extra reeksen per run (elke reeks is één verzoek)
+      for (const code of usedStations) {
+        const st = stations.find(s => s.code === code);
+        if (!st) continue;
+        for (const g of st.grootheden.filter(Boolean) as string[]) {
+          if (known.has(`${g}@${code}`) || budget-- <= 0) continue;
+          try {
+            const series = await fetchRwsSeries(variant, st, g, from, to);
+            if (!series.length) continue;
+            const key = `${g}_${code}`.replace(/[^\w-]/g, '-');
+            extraUnits[key] = series[0].unit;
+            const isDir = /graad|deg/i.test(series[0].unit);
+            const buckets = new Map<string, number[]>();
+            for (const m of series) {
+              const h = m.t.slice(0, 13) + ':00:00.000Z';
+              if (!buckets.has(h)) buckets.set(h, []);
+              buckets.get(h)!.push(m.v);
+            }
+            for (const [h, v] of buckets) {
+              const val = isDir
+                ? ((Math.atan2(v.reduce((a, x) => a + Math.sin(x * Math.PI / 180), 0), v.reduce((a, x) => a + Math.cos(x * Math.PI / 180), 0)) * 180 / Math.PI) + 360) % 360
+                : v.reduce((a, x) => a + x, 0) / v.length;
+              if (!hourly.has(h)) hourly.set(h, { t: h });
+              const p = hourly.get(h)!;
+              (p.extra ||= {})[key] = round(val, 3)!;
+            }
+          } catch (e: any) { console.log(`[RWS] extra ${g}@${code} mislukt: ${e.message.slice(0, 120)}`); }
+        }
+      }
+      if (Object.keys(extraUnits).length) console.log(`[RWS] extra grootheden: ${Object.entries(extraUnits).map(([k, u]) => `${k} (${u})`).join(', ')}`);
       const days: Record<string, ObsPoint[]> = {};
       for (const p of [...hourly.values()].sort((a, b) => a.t.localeCompare(b.t))) {
         (days[p.t.slice(0, 10)] ||= []).push(clean(p));
       }
-      return { variant: variant.name, stations: [...used], days };
+      return { variant: variant.name, stations: [...used], days, extraUnits };
     } catch (e: any) {
       console.log(`[RWS ${variant.name}] mislukt: ${e.message}`);
     }
@@ -554,11 +656,15 @@ async function main() {
         const existing = (await ref.get()).data();
         const old = (existing?.points || []) as ObsPoint[];
         const byT = new Map(old.map(p => [p.t, p]));
-        for (const p of points) byT.set(p.t, { ...byT.get(p.t), ...p });
+        for (const p of points) {
+          const prev = byT.get(p.t);
+          byT.set(p.t, { ...prev, ...p, ...(prev?.extra || p.extra ? { extra: { ...prev?.extra, ...p.extra } } : {}) });
+        }
         const merged = [...byT.values()].sort((a, b) => a.t.localeCompare(b.t));
         const stations = [...new Set([...(existing?.stations || []), ...obs.stations])];
         await ref.set({
           date, spotId: SPOT.id, source: `rws-${obs.variant}`, stations, points: merged,
+          extraUnits: { ...(existing?.extraUnits || {}), ...obs.extraUnits },
           updatedAt: new Date().toISOString(),
         }, { merge: true });
         if (merged.length !== points.length) console.log(`      samengevoegd met bestaande: ${merged.length} uren`);

@@ -8,15 +8,27 @@ export interface AuditPoint {
   spotHs?: number; chance?: number; tide?: number; surfMin?: number; surfMax?: number; rating?: string;
   energyKj?: number; // eigen energiewaarde van de site (Surfline/surfnerd, kJ) — andere grootheid dan kW/m
   why?: { s: number; p: number; w: number; t: number }; // NzSurf: factoren van de kans (grootte, periode, wind, getij)
+  // Opgesplitst golfspectrum (sinds nov 2026): primaire swell, windgolven, tweede swell, piekperiode.
+  tpPeak?: number;
+  swellHs?: number; swellDir?: number; swellTp?: number; swellTpPeak?: number;
+  wwHs?: number; wwDir?: number; wwTp?: number; wwTpPeak?: number;
+  swell2Hs?: number; swell2Dir?: number; swell2Tp?: number;
+  // NzSurf-tussenstappen (sinds nov 2026): berekende en gebruikte blootstelling, getij en wind.
+  exp?: number; expUsed?: number; tideLevel?: number; tideFactor?: number; windQ?: number; windType?: string;
 }
 export interface AuditForecastDoc {
   runAt: string; runDate: string; spotId: string;
   source: string; label: string; kind: 'nzsurf' | 'model' | 'site';
   points: AuditPoint[]; note?: string;
   algoVersion?: string; calibrationAsOf?: string; // live v2: welke regels en welke kalibratie
+  grid?: Record<string, { lat?: number; lng?: number; elevation?: number; cell?: string }>; // gebruikte modelcel
 }
-export interface ObsPoint { t: string; hs?: number; tm02?: number; dir?: number; windKn?: number; windDir?: number; level?: number }
-export interface AuditObsDoc { date: string; points: ObsPoint[]; stations?: string[]; source?: string; windAt10m?: boolean }
+export interface ObsPoint {
+  t: string; hs?: number; tm02?: number; dir?: number; windKn?: number; windDir?: number; level?: number;
+  extra?: Record<string, number>; // alle overige RWS-grootheden, ruw ('<code>_<post>' → uurgemiddelde)
+}
+export type ObsKey = Exclude<keyof ObsPoint, 't' | 'extra'>;
+export interface AuditObsDoc { date: string; points: ObsPoint[]; stations?: string[]; source?: string; windAt10m?: boolean; extraUnits?: Record<string, string> }
 
 export type AuditParam = 'hs' | 'tp' | 'tpPeak' | 'dir' | 'windKn' | 'windDir' | 'power';
 
@@ -25,7 +37,7 @@ export type AuditParam = 'hs' | 'tp' | 'tpPeak' | 'dir' | 'windKn' | 'windDir' |
  * metingen met codes als 99999 (cm) en 9999 (s); een uurgemiddelde met zo'n
  * code erin geeft onzin (bv. 334 m golf). Waarden daarbuiten tellen niet mee.
  */
-export const OBS_LIMITS: Record<Exclude<keyof ObsPoint, 't'>, [number, number]> = {
+export const OBS_LIMITS: Record<ObsKey, [number, number]> = {
   hs: [0, 15], tm02: [0.5, 25], dir: [0, 360], windKn: [0, 90], windDir: [0, 360], level: [-5, 6],
 };
 export function plausibleObs<T extends Partial<ObsPoint>>(p: T): T {
@@ -82,7 +94,7 @@ export const TM02_TO_TP = 1.25;
 /** Bronnen die in de ranglijsten niet als aparte stem tellen (kopie van andere bronnen). */
 export const NOT_RANKED_SOURCES = new Set(['openmeteo']);
 
-export const PARAMS: { key: AuditParam; label: string; unit: string; obsKey: keyof ObsPoint; circular?: boolean; note?: string }[] = [
+export const PARAMS: { key: AuditParam; label: string; unit: string; obsKey: ObsKey; circular?: boolean; note?: string }[] = [
   { key: 'hs', label: 'Golfhoogte', unit: 'm', obsKey: 'hs' },
   { key: 'tp', label: 'Golfperiode', unit: 's', obsKey: 'tm02', note: 'gemiddelde periode: modellen en NzSurf tegen de gemeten Tm02' },
   { key: 'tpPeak', label: 'Piek-/swellperiode (indicatief)', unit: 's', obsKey: 'tm02', note: 'sites met een piek- of swellperiode, tegen Tm02 × 1,25 (benadering)' },
