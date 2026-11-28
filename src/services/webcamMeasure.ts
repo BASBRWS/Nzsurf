@@ -5,6 +5,12 @@ import { generateViaServer, aiProviderLabel } from './aiServer';
 import { fetchSpotForecast } from './liveV2';
 import { SPOT_CATALOG, toSurfSpot } from '../data/spotCatalog';
 import { ForecastData, SurfSpot } from '../types';
+import { effectiveExposure } from '../utils/spotKnowledge';
+
+/** Versie van de strandregels in de snapshot (zelfde als de audit: scripts/forecast-audit.ts). */
+const SNAP_ALGO_VERSION = '2026-11b';
+const WEBCAM_PROMPT_VERSION = '2026-11';
+const WEBCAM_AI_MODEL = 'gemini-3.7-flash';
 
 /**
  * Beta: webcammeting Maasvlakte.
@@ -56,6 +62,8 @@ export interface WebcamResult {
   note?: string;
   /** Surfbaar per soort board, volgens wat de beelden laten zien (los van elke voorspelling). */
   verdict?: { longboard?: WebcamVerdict; mid?: WebcamVerdict; shortboard?: WebcamVerdict };
+  // Herkomst (sinds nov 2026): welk model en wat het letterlijk antwoordde, om de webcam zelf te kunnen ijken.
+  aiModel?: string; aiProvider?: string; promptVersion?: string; aiRaw?: string;
 }
 export type WebcamVerdict = 'nee' | 'matig' | 'ja';
 
@@ -67,6 +75,8 @@ export interface SpotForecastSnap {
   period?: number; swellDir?: number; windKn?: number; windDir?: number; chance?: number;
   // Volledig uur (sinds Beta "kans tegen werkelijkheid"): nodig om elke kans exact te herberekenen.
   windQuality?: number; tideFactor?: number; swellExposure?: number;
+  // Alle tussenstappen (sinds nov 2026): gebruikte blootstelling na de ondergrens van de spot, getij, wind.
+  swellExposureUsed?: number; tideLevel?: number; tideHeight?: number; windType?: string; algo?: string;
 }
 
 export interface WebcamMeasurement {
@@ -121,6 +131,8 @@ function snapAt(spot: SurfSpot, distKm: number, hours: ForecastData[], at: numbe
     spotHs: r(best.spotWaveHeight), period: r(best.swellPeriod, 1), swellDir: r(best.swellDirection, 0),
     windKn: r(best.windSpeed, 1), windDir: r(best.windDirection, 0), chance: r(best.surfChance, 0),
     windQuality: r(best.windQuality, 0), tideFactor: r(best.tideFactor, 2), swellExposure: r(best.swellExposure, 2),
+    swellExposureUsed: typeof best.swellExposure === 'number' ? r(effectiveExposure(spot, best.swellExposure), 2) : undefined,
+    tideLevel: r(best.tideLevel, 2), tideHeight: r(best.tideHeight, 2), windType: best.windType, algo: SNAP_ALGO_VERSION,
   };
   return Object.fromEntries(Object.entries(snap).filter(([, v]) => v !== undefined)) as unknown as SpotForecastSnap;
 }
@@ -317,7 +329,7 @@ Antwoord ALLEEN met JSON:
  "note": "1–2 zinnen in het Nederlands over wat je ziet"}
 Is de branding op geen enkel beeld te zien: framesUsable 0 en de rest null.`;
   const text = await generateViaServer({
-    model: 'gemini-3.7-flash',
+    model: WEBCAM_AI_MODEL,
     contents: [
       ...frames.map(f => ({ inlineData: { data: f.split(',')[1] || f, mimeType: 'image/jpeg' } })),
       { text: prompt },
@@ -337,6 +349,8 @@ Is de branding op geen enkel beeld te zien: framesUsable 0 en de rest null.`;
     surfers: num(raw.surfers),
     confidence: num(raw.confidence),
     note: typeof raw.note === 'string' ? raw.note : undefined,
+    aiModel: WEBCAM_AI_MODEL, aiProvider: aiProviderLabel(), promptVersion: WEBCAM_PROMPT_VERSION,
+    aiRaw: String(text || '').slice(0, 4000),
     verdict: (() => {
       const ok = (v: unknown): v is WebcamVerdict => v === 'nee' || v === 'matig' || v === 'ja';
       const v = raw.verdict;

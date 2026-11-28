@@ -109,3 +109,23 @@ Workflow `.github/workflows/forecast-audit.yml` draait dagelijks om 05:30 UTC
 - Resultaten: app → Profiel → Beta → Voorspellingsaudit (alleen admin), met filters en export.
 - Uitlezers van websites zijn kwetsbaar: breekt er een, dan staat die bron in de
   Beta-pagina bij "Laatste ophaalronde" met ✗.
+
+### Wat er sinds 28-11-2026 extra wordt vastgelegd
+
+- **Golfspectrum per model**: swell, windgolven en tweede swell apart (hoogte, richting,
+  periode, piekperiode: `swellHs/swellDir/swellTp/swellTpPeak`, `wwHs/wwDir/…`, `swell2…`,
+  `tpPeak`). Apart opgevraagd: levert een model het niet, dan staat er een notitie en blijft
+  de totale zee gewoon staan. Nodig om de swellrichting los van de windzee te gebruiken.
+- **Rastercel per model** (`grid.wave`, `grid.wind`: lat, lng, hoogte, land-/zeecel). Plus
+  bron `ecmwf-sea`: ECMWF-wind uit de zeecel, om de structureel te lage ECMWF-wind
+  (0,47× de meting) te verklaren.
+- **NzSurf-tussenstappen** per uur: `exp` (berekende blootstelling), `expUsed` (na de
+  ondergrens van de spot), `tideLevel`, `tideFactor`, `windQ`, `windType`, naast `why`.
+  Regelversies in `algoVersion` (v1 én live v2; nu `…-2026-11b`).
+- **Alle RWS-grootheden** van de gebruikte posten (Maasgeul 2, Europlatform, Lichteiland
+  Goeree) als ruw uurgemiddelde in `points[].extra`, eenheden in `extraUnits` (max. 60
+  extra reeksen per run).
+- **Webcam**: gebruikte blootstelling, getij, windtype en regelversie in de snapshot; van de
+  AI het model, de aanbieder, de promptversie en het letterlijke antwoord (`aiRaw`).
+- **Ruwe export (JSON)** is nu echt ruw: documenten zoals in Firestore (met golfrichting,
+  zonder windomrekening); achteraf nagerekende v2 staat erbij met `recomputed: true`.

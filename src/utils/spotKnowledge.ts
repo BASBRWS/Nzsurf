@@ -38,6 +38,7 @@ interface SpotProfile {
   keywords: string[];     // terugval op naam als coördinaten niet matchen
   damping: number;      // fractie van de modelgolfhoogte die de break bereikt
   maxSpotWave?: number; // plafond (m) op de spot, ongeacht de zee
+  minExposure?: number; // ondergrens van de blootstelling bij de hoogte op de spot (standaard 0,15)
   swellSectors?: SwellSector[];
   tide: (level: number, trend: TideTrend, period: number, swellDeg: number) => TideAssessment;
 }
@@ -178,6 +179,12 @@ const PROFILES: SpotProfile[] = [
     anchors: [{ lat: 51.97, lng: 4.0, radiusKm: 6 }],
     keywords: ['maasvlakte'],
     damping: 1.0, // pakt veel meer swell dan Walcheren (ca. 1,5–2×)
+    // Audit 28-11-2026: bij landwind geven de modellen de golfrichting 30–45° te oostelijk
+    // (model 37–53°, boei Maasgeul 6–15°), waardoor de richting in de dode zone valt
+    // (blootstelling 0,07 → spot ~0,1 m). Webcam zag dan 0,2–0,5 m, de boei 0,3–0,9 m; in
+    // 178 van de 190 'dode' uren kwam de golf volgens de boei uit een open richting.
+    // Ondergrens 0,35: in de terugtoets van 10 naar 3 keer ten onrechte 'plat'.
+    minExposure: 0.35,
     tide: (level) => tideDefaultNorthSea(level),
   },
   {
@@ -365,10 +372,20 @@ export function swellExposure(spot: SurfSpot, swellDeg: number): { exposure: num
  * Bij een handmatige kalibratie (spot.correction.waveMultiplier) is de demping
  * daar al in verwerkt en passen we die niet nog eens toe.
  */
+export const DEFAULT_MIN_EXPOSURE = 0.15;
+/** Ondergrens van de blootstelling die de spot gebruikt (gebiedskennis, anders 0,15). */
+export function exposureFloor(spot: SurfSpot): number {
+  return findProfile(spot)?.minExposure ?? DEFAULT_MIN_EXPOSURE;
+}
+/** Blootstelling zoals de hoogte op de spot hem gebruikt: max(berekend, ondergrens). */
+export function effectiveExposure(spot: SurfSpot, exposure: number): number {
+  return Math.max(exposureFloor(spot), exposure);
+}
+
 export function spotWaveHeight(spot: SurfSpot, modelWave: number, exposure: number): number {
   const profile = findProfile(spot);
   const damping = spot.correction?.waveMultiplier ? 1 : (profile?.damping ?? 1);
-  let h = modelWave * damping * Math.max(0.15, exposure);
+  let h = modelWave * damping * effectiveExposure(spot, exposure);
   if (profile?.maxSpotWave !== undefined) h = Math.min(h, profile.maxSpotWave);
   return Math.round(h * 100) / 100;
 }
@@ -400,8 +417,13 @@ export interface SurfChance {
   reasons: string[];
 }
 
-function sizeFactor(h: number): number {
-  if (h < 0.3) return 0.05;
+/**
+ * Grootte → factor. Tot nov 2026 een klif: 0,29 m → 0,05 en 0,30 m → 0,30 (×6), precies waar de
+ * webcam de Maasvlakte meestal ziet (0,3–0,4 m). Nu geleidelijk van 0,15 m (0,05) naar 0,30 m (0,30).
+ */
+export function sizeFactor(h: number): number {
+  if (h < 0.15) return 0.05;
+  if (h < 0.3) return lerp(0.05, 0.3, (h - 0.15) / 0.15);
   if (h < 0.5) return lerp(0.3, 0.75, (h - 0.3) / 0.2);
   if (h < 0.7) return lerp(0.75, 1.0, (h - 0.5) / 0.2);
   if (h <= 2.0) return 1.0;
