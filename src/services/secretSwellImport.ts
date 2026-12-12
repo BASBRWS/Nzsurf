@@ -15,15 +15,23 @@ const PROMPT = `Dit is een schermafbeelding van de surf-app Secret Swell.
 Lees de getallen precies af. Verzin niets: laat een veld weg als je het niet zeker ziet.
 Geef ALLEEN JSON (geen markdown) met de velden die op dit scherm staan:
 {
-  "spot": "spotnaam bovenaan, zoals getoond (ook als die is afgekapt, bv. 'BERG...')",
-  "current": { "verdict": "GO" | "MAYBE" | "NO-GO", "swellM": getal, "periodS": getal, "wavesM": getal, "windKt": getal, "windAngle": "onshore" | "offshore" | "cross" },
-  "days": [ { "label": "zoals getoond, bv. VANDAAG, Morgen, DO, 'za, okt. 17'", "waveMin": getal, "waveMax": getal, "windMin": getal, "windMax": getal, "verdict": "GO" | "MAYBE" | "NO-GO", "locked": true | false } ],
+  "spot": "naam van de GEKOZEN spot, zoals getoond (ook als die is afgekapt, bv. 'BERG...')",
+  "current": { "verdict": "GO" | "MAYBE" | "NO-GO", "verdictText": "tekst in het oordeel, bv. 'Te Klein'", "swellM": getal, "periodS": getal, "swellDir": "bv. NNW", "wavesM": getal, "windKt": getal, "windKtBreak": getal, "gustKt": getal, "windDir": "bv. SW", "windAngle": "onshore" | "offshore" | "cross" },
+  "days": [ { "label": "zoals getoond, bv. VANDAAG, Morgen, ZO, 'za, okt. 17'", "waveMin": getal, "waveMax": getal, "windMin": getal, "windMax": getal, "verdict": "GO" | "MAYBE" | "NO-GO", "locked": true | false } ],
   "tableDate": "kop boven de uurtabel, bv. 'DONDERDAG 15 OKTOBER'",
   "hours": [ { "time": "HH:MM", "verdict": "GO" | "MAYBE" | "NO-GO", "waveM": getal, "swellM": getal, "periodS": getal, "swellDir": "kompasrichting zoals getoond, bv. WSW", "windKt": getal, "gustKt": getal, "windDir": "bv. SSW" } ]
 }
-Dashboard-scherm:
+Dashboard (versie december 2026):
+- Bovenaan een rij spot-tabs ("1 Ouddorp", "2 Hoek van Holland", …). "spot" = de GEKOZEN tab (omrand/oplichtend, vaak met huisje), NIET de andere tabs.
+- Het blok "RIPPLE AI" (lopende tekst) overslaan.
+- SWELL "0.9m · 11s NNW" = swellM 0.9, periodS 11, swellDir NNW ("ideale hoek" e.d. overslaan).
+- WIND "11 kt → 10 kt" + "Offshore": windKt = het EERSTE getal (11), windKtBreak = het getal na de pijl (10), windAngle uit "Offshore"/"Onshore"/"Cross(-shore)". Regel eronder "SW · vlagen 18 → 14": windDir SW, gustKt = het EERSTE vlaaggetal (18).
+- GOLVEN "0.9m" = wavesM. WATER en getij niet nodig.
+- Het oordeel staat in de cirkel van het kompas (bv. "Te Klein"): verdictText = die tekst. verdict: rood (of "Te Klein", "Te Groot", "No Go", "Geen GO") = "NO-GO"; oranje/geel = "MAYBE"; groen (of "GO") = "GO".
+- "VOORSPELLING": per dag golfbereik in m ("0.8-1.0m") en windbereik in kt ("10-13kt"), met een stip. Een dag met een slotje (ook met een gekleurde stip, bv. turquoise) = "locked": true, zonder verdict en zonder getallen. Alleen dagen zonder slotje: stip rood = "NO-GO", oranje/geel = "MAYBE", groen = "GO".
+Dashboard (oudere versie):
 - "Huidige condities": "0.7m @ 6s" = swellM en periodS; "0.5m Golven" = wavesM; "5.0kt Onshore" = windKt en windAngle; het gekleurde vak (bv. NO-GO) = verdict.
-- "Voorspelling": per dag golfbereik in m ("0.6-0.8m") en windbereik in kt ("5-8kt"). Stip: rood = "NO-GO", oranje/geel = "MAYBE", groen = "GO". Dag met slotje zonder getallen: "locked": true.
+- "Voorspelling": per dag golfbereik en windbereik; stip rood = "NO-GO", oranje/geel = "MAYBE", groen = "GO"; slotje zonder getallen = "locked": true.
 Spotpagina met uurtabel:
 - Dagkaarten bovenaan ("Vandaag 1.1 - 1.4m", "Morgen", "za, okt. 17"): label + waveMin/waveMax. De gekleurde balk onderaan de kaart = verdict: rood = "NO-GO", oranje/geel = "MAYBE", groen = "GO" (geen balk/grijs: laat weg).
 - Uurtabel per kolom (tijd): het gekleurde vak bovenaan ("GEEN GO", "GO", …) = verdict: rood/"GEEN GO" = "NO-GO", oranje/geel = "MAYBE", groen/"GO" = "GO"; GOLF = waveM; SWELL "1.4m 6s" = swellM en periodS; de rij eronder = swellDir;
@@ -123,7 +131,7 @@ export async function saveSecretSwellReads(bySpot: Map<string, SecretSwellRead[]
     for (const read of reads) {
       sets.push(secretSwellToPoints(read, runAt));
       const c = read.current;
-      if (c) summary.push(`nu: ${c.verdict ?? '?'} · swell ${c.swellM ?? '?'} m @ ${c.periodS ?? '?'} s · golven ${c.wavesM ?? '?'} m · wind ${c.windKt ?? '?'} kt ${c.windAngle ?? ''}`);
+      if (c) summary.push(`nu: ${c.verdict ?? '?'}${c.verdictText ? ` (${c.verdictText})` : ''} · swell ${c.swellM ?? '?'} m @ ${c.periodS ?? '?'} s ${c.swellDir ?? ''} · golven ${c.wavesM ?? '?'} m · wind ${c.windKt ?? '?'} kt${c.windKtBreak !== undefined ? ` (bij de break ${c.windKtBreak})` : ''} ${c.windDir ?? ''} ${c.windAngle ?? ''}${c.gustKt !== undefined ? ` · vlagen ${c.gustKt}` : ''}`);
       for (const d of (read.days || []).filter(d => !d.locked)) summary.push(`${d.label}: ${d.verdict ?? ''} ${d.waveMin ?? '?'}–${d.waveMax ?? '?'} m${d.windMin !== undefined ? ` · ${d.windMin}–${d.windMax ?? '?'} kt` : ''}`);
       for (const h of read.hours || []) summary.push(`${read.tableDate ?? ''} ${h.time}: golf ${h.waveM ?? '?'} m · swell ${h.swellM ?? '?'} m ${h.periodS ?? '?'} s ${h.swellDir ?? ''} · wind ${h.windKt ?? '?'}/${h.gustKt ?? '?'} kt ${h.windDir ?? ''}`);
     }

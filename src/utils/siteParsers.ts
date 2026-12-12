@@ -266,9 +266,11 @@ export function parseWompy(html: string, runAt: Date): AuditPoint[] {
 
 // ── Secret Swell (alleen een app; schermafbeelding → AI → deze omzetting) ────
 // Twee schermen:
-// 1. Dashboard: "Huidige condities" (swell m @ s, golven, wind kt + aanlandig/aflandig/zij,
-//    GO/NO-GO) en "Voorspelling" per dag (VANDAAG, DO, …) met golf- en windbereik en een
-//    gekleurde stip (rood = no-go). Vergrendelde dagen (slotje) worden overgeslagen.
+// 1. Dashboard: huidige condities (swell m · s + richting, golven, wind kt + richting en vlagen,
+//    aanlandig/aflandig/zij, oordeel) en "Voorspelling" per dag (VANDAAG, ZO, …) met golf- en
+//    windbereik en een gekleurde stip (rood = no-go). Vergrendelde dagen (slotje) worden
+//    overgeslagen. Sinds dec 2026: spot-tabs bovenaan, oordeel in de kompascirkel ("Te Klein"),
+//    wind "11 kt → 10 kt" (zee → beschut bij de break) en "vlagen 18 → 14".
 // 2. Spotpagina: dagkaarten (Vandaag/Morgen/"za, okt. 17" met golfbereik) en een
 //    uurtabel onder een kop als "DONDERDAG 15 OKTOBER": golf (m), swell (m + s, richting),
 //    wind (kt + vlagen, richting) en getij, met per uur een oordeel ("GEEN GO" = rood);
@@ -279,7 +281,11 @@ export function parseWompy(html: string, runAt: Date): AuditPoint[] {
 export type SecretSwellVerdict = 'GO' | 'MAYBE' | 'NO-GO';
 export interface SecretSwellRead {
   spot?: string;
-  current?: { verdict?: SecretSwellVerdict; swellM?: number; periodS?: number; wavesM?: number; windKt?: number; windAngle?: 'onshore' | 'offshore' | 'cross' };
+  current?: {
+    verdict?: SecretSwellVerdict; verdictText?: string; swellM?: number; periodS?: number; swellDir?: string; wavesM?: number;
+    /** Wind op zee; windKtBreak = Secret Swell's eigen 'beschut bij de break' (sinds dec 2026). */
+    windKt?: number; windKtBreak?: number; gustKt?: number; windDir?: string; windAngle?: 'onshore' | 'offshore' | 'cross';
+  };
   days?: { label: string; waveMin?: number; waveMax?: number; windMin?: number; windMax?: number; verdict?: SecretSwellVerdict; locked?: boolean }[];
   /** Kop boven de uurtabel, bv. "DONDERDAG 15 OKTOBER". */
   tableDate?: string;
@@ -392,9 +398,10 @@ export function secretSwellToPoints(read: SecretSwellRead, runAt: Date): AuditPo
     const step = STEP_HOURS * 3600e3;
     const hour = new Date(Math.round(runAt.getTime() / step) * step);
     const prev = byT.get(hour.toISOString());
+    // Wind op zee (het eerste getal), niet de beschutte wind bij de break: de audit vergelijkt met Europlatform.
     put(hour, {
-      hs: round(c.swellM), tp: round(c.periodS, 1), surfMin: round(c.wavesM), surfMax: round(c.wavesM),
-      windKn: round(c.windKt, 1), gustKn: undefined, rating: c.verdict ?? prev?.rating,
+      hs: round(c.swellM), tp: round(c.periodS, 1), dir: compass(c.swellDir), surfMin: round(c.wavesM), surfMax: round(c.wavesM),
+      windKn: round(c.windKt, 1), gustKn: round(c.gustKt, 1), windDir: compass(c.windDir), rating: c.verdict ?? prev?.rating,
     });
   }
   return keepWindow([...byT.values()]).sort((a, b) => a.t.localeCompare(b.t));
