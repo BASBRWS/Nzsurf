@@ -7,7 +7,8 @@ import { degreesToCompass16 } from '../utils/spotKnowledge';
 import { knotsToBft } from '../utils/surfMoments';
 import { AuditForecastDoc, AuditObsDoc, MIN_N, SpotReportLike, toCsv } from '../utils/forecastAudit';
 import { V2_SOURCE } from '../utils/forecastV2';
-import { FairCompare } from './FairCompare';
+import { SurfRanking } from './SurfRanking';
+import type { UserProfile } from '../types';
 
 const LIVE_V2 = 'nzsurf-v2-live';
 const RANK_MIN_N = 40, RANK_MIN_DAYS = 5;
@@ -62,7 +63,7 @@ type OverallRowLike = { source: string; score: number; parts: number; n: number 
 
 const stickyTd = (nz: boolean) => cn('py-1 pr-2 sticky left-0 whitespace-nowrap', nz ? 'bg-cyan-50 font-bold' : 'bg-white');
 
-export function SurfAuditBoard({ forecasts, observations, sources, reports = [], spotId, initialTab = 'outlook' }: {
+export function SurfAuditBoard({ forecasts, observations, sources, reports = [], spotId, initialTab = 'outlook', user }: {
   forecasts: AuditForecastDoc[];
   observations: AuditObsDoc[];
   sources: Src[];
@@ -70,6 +71,8 @@ export function SurfAuditBoard({ forecasts, observations, sources, reports = [],
   reports?: SpotReportLike[];
   spotId: string;
   initialTab?: Tab;
+  /** Voor de persoonlijke meting in de ranglijst. */
+  user?: UserProfile;
 }) {
   const [tab, setTab] = useState<Tab>(initialTab);
   const [dayOffset, setDayOffset] = useState(0);
@@ -356,7 +359,9 @@ export function SurfAuditBoard({ forecasts, observations, sources, reports = [],
             </div>
           )}
           {/* Eerlijke ranglijst: per dag vooruit, per raster, alle bronnen op dezelfde momenten (utils/fairCompare). */}
-          <FairCompare title="Ranglijst: eerlijk vergeleken" forecasts={forecasts} observations={observations} rule={rule} truthFn={truthFn} labelOf={labelOf} initialTopic="surf" />
+          {/* Twee metingen, voor iedereen dezelfde maatlat (utils/surfRanking). */}
+          <SurfRanking forecasts={forecasts} observations={observations} rule={rule} truthFn={truthFn}
+            reportFn={truthMode === 'obs' || truthMode === 'consensus' ? undefined : surfers} user={user} spotId={spotId} labelOf={labelOf} />
 
           <div>
             <div className="text-xs font-black uppercase text-slate-900 mb-1">Hoe vroeg wist je het, en bleef het zo?</div>
@@ -372,7 +377,7 @@ export function SurfAuditBoard({ forecasts, observations, sources, reports = [],
                   <th className={thCls}>Omslag</th><th className={thCls}>Dagen vooraf</th>
                 </tr></thead>
                 <tbody>
-                  {stab.filter(r => r.targets || r.flipPct !== null).map(r => (
+                  {stab.filter(r => (r.targets || r.flipPct !== null) && !['nzsurf', V2_SOURCE, 'openmeteo'].includes(r.source)).map(r => (
                     <tr key={r.source} className={cn('border-b border-slate-100', isNz(r.source) && 'bg-cyan-50')}>
                       <td className={stickyTd(isNz(r.source))}>{labelOf(r.source)}</td>
                       {[5, 4, 3, 2, 1].map(d => {
