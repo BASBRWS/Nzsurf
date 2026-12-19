@@ -21,6 +21,7 @@ import { loadWebcamMeasurements } from '../services/webcamMeasure';
 import { SurfSpot, UserProfile } from '../types';
 import { ChanceTestPanel } from './ChanceTestPanel';
 import { V2CheckPanel } from './V2CheckPanel';
+import { BronnenOverzicht } from './BronnenOverzicht';
 import {
   AuditForecastDoc, AuditObsDoc, AuditParam, auditView, cleanObservations, SpotReportLike, PARAMS, LEAD_BUCKETS, LeadBucket, MIN_N,
   buildPairs, scorePairs, toCsv, Pair,
@@ -286,6 +287,12 @@ maak 's ochtends in Secret Swell schermafbeeldingen van Ouddorp en/of de Maasvla
           <p className="text-[11px] font-mono text-slate-500">
             {new Set(forecasts.map(f => f.runDate)).size} ophaaldagen · {forecasts.length} verwachtingen · {observations.length} meetdagen · {allPairs.length} vergelijkingen
           </p>
+
+          {/* Overzicht: welke bron voorspelt de zee het best (ranglijst, te hoog/laag, tabel, tijdreeks, afkomst, dekking). */}
+          <div className="rounded-2xl border border-slate-300 bg-[#f7f4ec] p-3 sm:p-4">
+            <BronnenOverzicht forecasts={forecasts} observations={observations} pairs={allPairs} spotName={auditSpot.name}
+              periodLabel={PERIODS.find(p => p.key === period)?.label === 'Alles' ? 'alle data' : `laatste ${PERIODS.find(p => p.key === period)?.label}`} />
+          </div>
 
           {/* Uitgebreid: alle bronnen, v1 en v2-nagerekend. Voor analyse; het antwoord staat hierboven. */}
           <details className="rounded-2xl border border-slate-300 p-3 [&[open]]:space-y-5">
