@@ -189,7 +189,9 @@ async function collectModel(fam: typeof MODEL_FAMILIES[number], spot: SurfSpot):
   const { lat, lng } = spot;
   const notes: string[] = [];
   const grid: NonNullable<SourceResult['grid']> = {};
-  const cellOf = (d: any, cell?: string) => ({ lat: round(d?.latitude, 4), lng: round(d?.longitude, 4), elevation: round(d?.elevation, 1), cell });
+  // clean(): Firestore weigert 'undefined', ook genest (grid.wave.cell). Zonder dit
+  // faalde vanaf 28-11 elke run bij de eerste modelbron en werd daarna niets meer opgeslagen.
+  const cellOf = (d: any, cell?: string) => clean({ lat: round(d?.latitude, 4), lng: round(d?.longitude, 4), elevation: round(d?.elevation, 1), cell });
   const byTime = new Map<string, AuditPoint>();
   const at = (iso: string) => {
     const t = new Date(iso + 'Z').toISOString();
@@ -580,8 +582,15 @@ function initDb(): Firestore | null {
   const sa = process.env.FIREBASE_SERVICE_ACCOUNT;
   if (!sa) throw new Error('Ontbrekende env-var: FIREBASE_SERVICE_ACCOUNT');
   const app = initializeApp({ credential: cert(JSON.parse(sa)) });
-  return getFirestore(app, DATABASE_ID);
+  const db = getFirestore(app, DATABASE_ID);
+  // Vangnet: een leeg veld ergens diep in een document mag nooit meer de hele run stoppen.
+  db.settings({ ignoreUndefinedProperties: true });
+  return db;
 }
+
+// Fouten bij het opslaan van één bron stoppen de run niet meer (metingen en kalibratie
+// moeten altijd doorgaan), maar de run eindigt wel als mislukt zodat je het ziet.
+const saveFailures: string[] = [];
 
 async function main() {
   console.log(`Voorspellingsaudit ${runAt.toISOString()} — spots ${AUDIT_SPOTS.map(c => c.spot.name).join(', ')}${DRY_RUN ? ' (DRY RUN)' : ''}`);
@@ -635,9 +644,16 @@ async function main() {
       if (!res.points.length) continue;
       ok++;
       if (db) {
-        await db.collection('auditForecasts').doc(`${runDate}_${res.source}${cfg.suffix}`).set({
-          runAt: runAt.toISOString(), runDate, spotId: spot.id, ...clean(res),
-        });
+        try {
+          await db.collection('auditForecasts').doc(`${runDate}_${res.source}${cfg.suffix}`).set({
+            runAt: runAt.toISOString(), runDate, spotId: spot.id, ...clean(res),
+          });
+        } catch (e: any) {
+          const msg = `${spot.id}/${res.source}: ${String(e?.message || e).slice(0, 200)}`;
+          saveFailures.push(msg);
+          console.log(`✗ opslaan mislukt — ${msg}`);
+          if (process.env.GITHUB_ACTIONS) console.log(`::error title=Opslaan mislukt::${msg}`);
+        }
       }
     }
   }
@@ -691,4 +707,9 @@ async function main() {
   }
 }
 
-main().catch(e => { console.error(e); process.exit(1); });
+main().then(() => {
+  if (saveFailures.length) {
+    console.error(`Run klaar, maar ${saveFailures.length} bron(nen) niet opgeslagen:\n  ${saveFailures.join('\n  ')}`);
+    process.exit(1);
+  }
+}).catch(e => { console.error(e); process.exit(1); });
