@@ -26,8 +26,9 @@ export interface AuditForecastDoc {
 export interface ObsPoint {
   t: string; hs?: number; tm02?: number; dir?: number; windKn?: number; windDir?: number; level?: number;
   extra?: Record<string, number>; // alle overige RWS-grootheden, ruw ('<code>_<post>' → uurgemiddelde)
+  seenAt?: string;                // eerste keer opgeslagen/opgehaald: vanaf dan mag hij meetellen (laag 2)
 }
-export type ObsKey = Exclude<keyof ObsPoint, 't' | 'extra'>;
+export type ObsKey = Exclude<keyof ObsPoint, 't' | 'extra' | 'seenAt'>;
 export interface AuditObsDoc { date: string; points: ObsPoint[]; stations?: string[]; source?: string; windAt10m?: boolean; extraUnits?: Record<string, string> }
 
 export type AuditParam = 'hs' | 'tp' | 'tpPeak' | 'dir' | 'windKn' | 'windDir' | 'power';

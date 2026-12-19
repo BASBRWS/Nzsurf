@@ -16,7 +16,7 @@
 //                    (standaard GFS); niet mengen, want een slechte bron trekt het gemiddelde mee
 //     windrichting = gewogen Météo-France, KNMI, GFS en NzSurf
 // Laag 2 — bijsturen met de laatste meting: de fout van laag 1 op het laatst gemeten uur
-//   (minstens een uur vóór het ophaalmoment, zoals die er op dat moment echt was) wordt
+//   (alleen als die er op het ophaalmoment echt al was: seenAt, oud = meetuur + 7 u) wordt
 //   meegenomen en dooft uit (halfwaardetijd golf/periode 9 u, wind 4 u, windrichting 3 u).
 //   Modelfouten houden uren aan; dit helpt vooral "vandaag" en "morgenochtend".
 // Laag 3 — strand: NzSurf's eigen vertaling zee → spot (blootstelling, Voordelta, getij),
@@ -25,6 +25,7 @@
 
 import { AuditForecastDoc, AuditObsDoc, AuditPoint, ObsPoint, cleanObservations } from './forecastAudit';
 import { BlendVar, blendForecast, learnSkill, BLEND_DEFAULTS } from './forecastBlend';
+import { buildNowcast, applyNowcast, nowcastText, nearestRef, usableObs, NOWCAST_MAX_AGE_MS } from './nowcast';
 
 export const V2_SOURCE = 'nzsurf-v2';
 export const V2_LABEL = 'NzSurf v2';
@@ -37,9 +38,7 @@ const WDIR_SOURCES = ['meteofrance', 'knmi', 'gfs', NZ];
 const WIND_CANDIDATES = ['gfs', NZ, 'knmi', 'dwd', 'meteofrance', 'ecmwf'];
 const WIND_DEFAULT = 'gfs';
 const WIND_MIN_PAIRS = 40;        // pas wisselen van windbron met genoeg bewijs
-const HALF_LIFE_H = { hs: 9, tp: 9, windKn: 4, windDir: 3 };
-const OBS_LATENCY_MS = 3_600_000; // meting moet er op het ophaalmoment al zijn
-const OBS_MAX_AGE_MS = 6 * 3_600_000;
+const OBS_MAX_AGE_MS = NOWCAST_MAX_AGE_MS; // laag 2: zie utils/nowcast.ts (ook de beschikbaarheidsregel)
 
 const SOURCE_NAMES: Record<string, string> = { dwd: 'DWD', meteofrance: 'Météo-France', ecmwf: 'ECMWF', gfs: 'GFS', knmi: 'KNMI', [NZ]: 'NzSurf' };
 const angDiff = (a: number, b: number) => ((a - b) % 360 + 540) % 360 - 180;
@@ -124,42 +123,10 @@ export function buildV2Doc(forecasts: AuditForecastDoc[], observations: AuditObs
     }
   }
 
-  // ── Laag 2: laatste meting die er op het ophaalmoment al was ──
-  const obsPts: ObsPoint[] = obs.flatMap(d => d.points || [])
-    .filter(p => { const t = Date.parse(p.t); return t <= run - OBS_LATENCY_MS && t >= run - OBS_MAX_AGE_MS; })
-    .sort((a, b) => Date.parse(b.t) - Date.parse(a.t));
-  const lastWith = (f: keyof ObsPoint) => obsPts.find(p => typeof p[f] === 'number');
-  const ref = (t: number) => { // laag-1-waarde op het meetuur (of het dichtstbijzijnde uur binnen 3 u)
-    for (const d of [0, 1, -1, 2, -2, 3, -3]) { const x = byHour.get(hourKey(t) + d); if (x) return x; }
-    return undefined;
-  };
-  type Corr = { t: number; f: (v: number, w: number) => number; txt: string };
-  const corr: Partial<Record<'hs' | 'tp' | 'windKn' | 'windDir', Corr>> = {};
-  const oHs = lastWith('hs'); const rHs = oHs && ref(Date.parse(oHs.t));
-  if (oHs && typeof rHs?.hs === 'number' && rHs.hs > 0.1) {
-    const ratio = clamp(oHs.hs! / rHs.hs, 0.6, 1.7);
-    corr.hs = { t: Date.parse(oHs.t), f: (v, w) => v * ratio ** w, txt: `golf ×${nl(ratio)}` };
-  }
-  const oTp = lastWith('tm02'); const rTp = oTp && ref(Date.parse(oTp.t));
-  if (oTp && typeof rTp?.tp === 'number') {
-    const e = clamp(oTp.tm02! - rTp.tp, -2, 2);
-    corr.tp = { t: Date.parse(oTp.t), f: (v, w) => v + e * w, txt: `periode ${e >= 0 ? '+' : ''}${nl(e, 1)} s` };
-  }
-  const oW = lastWith('windKn'); const rW = oW && ref(Date.parse(oW.t));
-  if (oW && typeof rW?.windKn === 'number') {
-    const e = clamp(oW.windKn! - rW.windKn, -10, 10);
-    corr.windKn = { t: Date.parse(oW.t), f: (v, w) => Math.max(0, v + e * w), txt: `wind ${e >= 0 ? '+' : ''}${nl(e, 1)} kn` };
-  }
-  const oD = obsPts.find(p => typeof p.windDir === 'number' && (p.windKn ?? 0) >= 5); const rD = oD && ref(Date.parse(oD.t));
-  if (oD && typeof rD?.windDir === 'number') {
-    const e = clamp(angDiff(oD.windDir!, rD.windDir), -60, 60);
-    corr.windDir = { t: Date.parse(oD.t), f: (v, w) => ((v + e * w) % 360 + 360) % 360, txt: `windrichting ${e >= 0 ? '+' : ''}${Math.round(e)}°` };
-  }
-  const apply = (k: keyof typeof corr, v: number | undefined, t: number) => {
-    const c = corr[k];
-    if (typeof v !== 'number' || !c || t < c.t || opts.nowcast === false) return v;
-    return c.f(v, 0.5 ** ((t - c.t) / 3_600_000 / HALF_LIFE_H[k]));
-  };
+  // ── Laag 2: laatste meting die er op het ophaalmoment al écht was (seenAt; zie utils/nowcast.ts) ──
+  const obsPts = usableObs(obs.flatMap(d => d.points || []), run);
+  const corr = opts.nowcast === false ? {} : buildNowcast(obsPts, t => nearestRef(byHour, t));
+  const apply = (k: 'hs' | 'tp' | 'windKn' | 'windDir', v: number | undefined, t: number) => applyNowcast(corr, k, v, t);
 
   // ── Uitvoer (vanaf een uur vóór het ophaalmoment), met laag 3 voor de spothoogte ──
   const points: AuditPoint[] = [];
@@ -189,7 +156,7 @@ export function buildV2Doc(forecasts: AuditForecastDoc[], observations: AuditObs
   const hsW = hsB.hours.find(h => Date.parse(h.t) >= run && h.weights.hs)?.weights.hs;
   const w = hsW ? Object.entries(hsW).sort((a, b) => b[1] - a[1]).map(([s, x]) => `${SOURCE_NAMES[s] ?? s} ${Math.round(x * 100)}%`).join(', ') : '–';
   const windTxt = [...new Set(windPick.slice(0, 3).filter(Boolean).map(s => SOURCE_NAMES[s!] ?? s))].join(' / ') || '–';
-  const nowcast = Object.values(corr).map(c => c!.txt).join(', ');
+  const nowcast = nowcastText(corr);
   return {
     runAt, runDate, spotId, source: V2_SOURCE, label: V2_LABEL, kind: 'model',
     note: `golf nu: ${w} · wind dag 1–3: ${windTxt}${nowcast ? ` · bijgestuurd met meting: ${nowcast}` : ' · geen recente meting om bij te sturen'}`,
