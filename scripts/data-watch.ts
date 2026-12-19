@@ -20,6 +20,14 @@ import { getFirestore } from 'firebase-admin/firestore';
 const DATABASE_ID = process.env.FIRESTORE_DATABASE_ID || 'ai-studio-remixremixnoordz-046b6585-a0c1-4903-b816-9b6f82aa9b10';
 const TOPIC = process.env.NTFY_TOPIC || '';
 const DRY = process.env.WATCH_DRY_RUN === '1';
+// Wacht voor de wacht: na elke run een levensteken naar healthchecks.io (secret HEALTHCHECK_URL).
+// Blijft dat uit (run gestart noch geslaagd), dan stuurt healthchecks.io zelf een melding.
+const HC_URL = process.env.HEALTHCHECK_URL || '';
+async function heartbeat(ok: boolean, msg: string) {
+  if (DRY || !HC_URL) return;
+  try { await fetch(`${HC_URL.replace(/\/$/, '')}${ok ? '' : '/fail'}`, { method: 'POST', body: msg.slice(0, 10_000), signal: AbortSignal.timeout(10_000) }); }
+  catch (e) { console.log(`healthchecks.io niet bereikt: ${String(e).slice(0, 120)}`); }
+}
 const H = 3600e3;
 
 const SPOTS = [
@@ -115,6 +123,8 @@ async function main() {
   if (ongoing.length) await push('NzSurf: nog steeds geen data', ongoing.join('\n'), 'default', 'hourglass');
   if (solved.length) await push('NzSurf: weer in orde', solved.map(m => `✓ ${m.split(':')[0]}`).join('\n'), 'default', 'white_check_mark');
   if (!DRY) await ref.set({ active: next, checkedAt: new Date(now).toISOString() });
+  // Datawacht zelf geslaagd: levensteken (ook als er dataproblemen zijn; die meldt ntfy).
+  await heartbeat(true, problems.size ? [...problems.values()].join('\n') : 'Alles komt binnen.');
 }
 
-main().catch(e => { console.error(e); process.exit(1); });
+main().catch(async e => { console.error(e); await heartbeat(false, String(e?.stack || e)); process.exit(1); });

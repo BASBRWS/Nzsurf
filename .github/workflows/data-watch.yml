@@ -1,5 +1,7 @@
 name: Datawacht (pushbericht als data uitblijft)
 
+# Gestart door cron-job.org (elk uur, betrouwbaar) en als reserve door het GitHub-schema.
+# Zie docs/externe-planner.md.
 # Elk uur: komt de dagelijkse data nog binnen (metingen, verwachtingen, kalibratie, webcam)?
 # Zo niet: pushbericht via ntfy. Zie scripts/data-watch.ts.
 # Instellen: GitHub → Settings → Secrets and variables → Actions → New repository secret
@@ -36,3 +38,4 @@ jobs:
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           FIRESTORE_DATABASE_ID: ${{ vars.FIRESTORE_DATABASE_ID }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          HEALTHCHECK_URL: ${{ secrets.HEALTHCHECK_URL }}
