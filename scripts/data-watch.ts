@@ -108,6 +108,8 @@ async function main() {
   }
   for (const [k, was] of Object.entries(active)) if (!problems.has(k)) solved.push(was.msg);
 
+  const iso = (ms: number) => (ms ? new Date(ms).toISOString().slice(0, 16).replace('T', ' ') : '–');
+  console.log(`Stand: laatste golfmeting ${iso(lastObs)} UTC · laatste webcam ${iso(lastCam)} UTC · ${cams.size} webcamdocumenten`);
   console.log(problems.size ? `Problemen (${problems.size}):\n- ${[...problems.values()].join('\n- ')}` : 'Alles komt binnen.');
   if (fresh.length) await push(`NzSurf: ${fresh.length === 1 ? 'data komt niet binnen' : `${fresh.length} datastromen haperen`}`, fresh.join('\n'), 'high', 'warning');
   if (ongoing.length) await push('NzSurf: nog steeds geen data', ongoing.join('\n'), 'default', 'hourglass');
