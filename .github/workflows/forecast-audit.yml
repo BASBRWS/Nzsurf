@@ -6,6 +6,8 @@ name: Voorspellingsaudit (Ouddorp)
 # slaat ze over; daarom 4x per dag. De eerste run van de dag legt de verwachtingen
 # vast, latere runs vullen alleen de metingen aan.
 
+# Wordt betrouwbaar gestart door cron-job.org via de GitHub-API (docs/externe-planner.md);
+# de schedule-regels hieronder zijn reserve.
 on:
   schedule:
     - cron: "30 5 * * *"

@@ -16,6 +16,8 @@ on:
       - 'reports/**'
       - '.github/workflows/forecast-audit.yml'
       - '.github/workflows/audit-*.yml'
+      - '.github/workflows/data-watch.yml'
+      - 'docs/**'
       - '*.md'
   workflow_dispatch:
 
