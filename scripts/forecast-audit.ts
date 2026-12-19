@@ -23,7 +23,9 @@ import { applyV2WithCal, pickCalibration, type Cal } from '../src/services/v2Cor
 import { plausibleObs } from '../src/utils/forecastAudit';
 import { parseSurfnerdMarkdown, parseWompy } from '../src/utils/siteParsers';
 import { computeV2Calibration } from '../src/utils/forecastV2';
-import type { AuditForecastDoc, AuditObsDoc } from '../src/utils/forecastAudit';
+import { fetchRwsLive, type RwsLiveConfig, type RwsLiveParam } from '../src/utils/rwsLive';
+import type { LiveObs } from '../src/services/v2Core';
+import type { AuditForecastDoc, AuditObsDoc, ObsPoint } from '../src/utils/forecastAudit';
 
 // ── Instellingen ────────────────────────────────────────────────────────────
 // Auditspots. De metingen (boei Maasgeul 2, wind Europlatform) zijn voor beide gelijk;
@@ -46,6 +48,9 @@ const HORIZON_HOURS = 7 * 24;
 // uren als NzSurf (3-uursblokken op NL-tijd) en de andere bronnen, voor een eerlijke vergelijking.
 const STEP_HOURS = 1;
 const DRY_RUN = process.env.AUDIT_DRY_RUN === '1';
+// Snelle run (elk uur): alleen de laatste metingen ophalen en als latestObs klaarzetten voor laag 2.
+const QUICK = process.env.AUDIT_QUICK === '1';
+const LATEST_OBS_HOURS = 8;
 const DATABASE_ID =
   process.env.FIRESTORE_DATABASE_ID ||
   'ai-studio-remixremixnoordz-046b6585-a0c1-4903-b816-9b6f82aa9b10';
@@ -156,14 +161,16 @@ async function collectNzSurf(spot: SurfSpot): Promise<SourceResult> {
 // kalibratiedatum; de "v2" in het rapport is achteraf nagerekend.
 // Ophogen bij elke wijziging van de regels, zodat de audit voor en na kan scheiden.
 // 2026-11b: ondergrens blootstelling Maasvlakte 0,35 en geleidelijke grootte-factor (0,15–0,30 m).
-export const V2_ALGO_VERSION = 'v2-l1-2026-11b';
+// l2: met laag 2 (bijsturen met de laatste meting), zie src/utils/nowcast.ts.
+export const V2_ALGO_VERSION = 'v2-l2-2026-12';
 export const V1_ALGO_VERSION = 'v1-2026-11b';
-async function collectNzSurfV2Live(spot: SurfSpot, db: Firestore | null): Promise<SourceResult | null> {
+async function collectNzSurfV2Live(spot: SurfSpot, db: Firestore | null, obs: LiveObs | null): Promise<SourceResult | null> {
   if (!db) return null;
   const cals = (await db.collection('v2Calibration').get()).docs.map(d => d.data() as Cal);
   const { cal, note } = pickCalibration(spot, cals);
   if (!cal) { console.log(`– live v2 overgeslagen: ${note}`); return null; }
-  const res = await applyV2WithCal(spot, await v1For(spot), cal);
+  // Met de metingen die deze run net ophaalde: zo ziet de vastgelegde v2 wat de app op dit moment ziet.
+  const res = await applyV2WithCal(spot, await v1For(spot), cal, obs);
   if (res.algo !== 'v2') { console.log(`– live v2 overgeslagen: ${res.note}`); return null; }
   const points = res.data.map(nzPoint(spot)).filter(p => p.lead >= -1 && p.lead <= HORIZON_HOURS);
   return { source: 'nzsurf-v2-live', label: 'NzSurf v2 (live, vastgelegd)', kind: 'model', points,
@@ -387,10 +394,7 @@ async function collectWompy(slug: string): Promise<SourceResult> {
 
 // ── Metingen: Rijkswaterstaat (Lichteiland Goeree e.o.) ─────────────────────
 // RWS heeft twee generaties webservices; we proberen beide en loggen wat werkt.
-export interface ObsPoint {
-  t: string; hs?: number; tm02?: number; dir?: number; windKn?: number; windDir?: number; level?: number;
-  extra?: Record<string, number>; // alle overige RWS-grootheden, ruw: '<code>_<post>' → uurgemiddelde
-}
+export type { ObsPoint } from '../src/utils/forecastAudit';
 
 const RWS_VARIANTS = [
   { name: 'ddl-2025', base: 'https://ddapi20-waterwebservices.rijkswaterstaat.nl', catalog: '/METADATASERVICES/OphalenCatalogus', obs: '/ONLINEWAARNEMINGENSERVICES/OphalenWaarnemingen' },
@@ -428,7 +432,7 @@ async function findRwsStations(variant: typeof RWS_VARIANTS[number]) {
   return stations;
 }
 
-async function fetchRwsSeries(variant: typeof RWS_VARIANTS[number], station: { code: string; x?: number; y?: number; metas?: any[] }, grootheid: string, from: Date, to: Date) {
+async function fetchRwsSeries(variant: typeof RWS_VARIANTS[number], station: { code: string; x?: number; y?: number; metas?: any[] }, grootheid: string, from: Date, to: Date, used?: { aquo?: any }) {
   // Probeer eerst met de volledige metadata uit de catalogus (eenheid, hoedanigheid,
   // procestype 'meting'); valt dat leeg uit, dan de korte vorm.
   const fmt = (d: Date) => d.toISOString().replace(/\.\d{3}Z$/, '.000+00:00');
@@ -455,7 +459,7 @@ async function fetchRwsSeries(variant: typeof RWS_VARIANTS[number], station: { c
           AquoPlusWaarnemingMetadata: { AquoMetadata: withProces ? { ...aquo, ProcesType: 'meting' } : aquo },
           Periode: { Begindatumtijd: fmt(from), Einddatumtijd: fmt(to) },
         });
-        if ((d.WaarnemingenLijst || []).length) break outer;
+        if ((d.WaarnemingenLijst || []).length) { if (used) used.aquo = aquo; break outer; }
         // leeg: probeer de volgende variant
       } catch (e: any) {
         console.log(`[RWS] ${grootheid}@${station.code}: fout met ${JSON.stringify(aquo)}${withProces ? ' +meting' : ''}: ${e.message.slice(0, 160)}`);
@@ -475,10 +479,11 @@ async function fetchRwsSeries(variant: typeof RWS_VARIANTS[number], station: { c
   return out;
 }
 
-async function collectObservations(): Promise<{ variant: string; stations: string[]; days: Record<string, ObsPoint[]>; extraUnits: Record<string, string> } | null> {
+async function collectObservations(opts: { hours?: number; extras?: boolean } = {}): Promise<{ variant: string; stations: string[]; days: Record<string, ObsPoint[]>; extraUnits: Record<string, string>; live?: RwsLiveConfig } | null> {
+  // Alleen hele uren opslaan (een half uur zou later met een andere waarde overschreven worden).
   const to = new Date(); to.setUTCMinutes(0, 0, 0);
   // Standaard 48 u; AUDIT_OBS_HOURS (max 14 dagen) om gaten achteraf aan te vullen.
-  const hours = Math.min(336, Math.max(24, Number(process.env.AUDIT_OBS_HOURS) || 48));
+  const hours = opts.hours ?? Math.min(336, Math.max(24, Number(process.env.AUDIT_OBS_HOURS) || 48));
   const from = new Date(to.getTime() - hours * 3600e3);
   for (const variant of RWS_VARIANTS) {
     try {
@@ -494,17 +499,20 @@ async function collectObservations(): Promise<{ variant: string; stations: strin
       const pref = (s: any) => { const i = ORDER.indexOf(s.code); return i === -1 ? 99 : i; };
       const hourly = new Map<string, ObsPoint>();
       const used = new Set<string>();
+      const liveParams: RwsLiveParam[] = [];
       for (const p of RWS_PARAMS) {
         const candidates = stations.filter(s => s.grootheden.includes(p.code) && pref(s) < 99).sort((a, b) => pref(a) - pref(b));
         if (!candidates.length) { console.log(`[RWS] geen station met ${p.code}`); continue; }
         let st = candidates[0];
         try {
           let series: { t: string; v: number; unit: string }[] = [];
+          const usedAquo: { aquo?: any } = {};
           for (const c of candidates) {
-            series = await fetchRwsSeries(variant, c, p.code, from, to);
+            series = await fetchRwsSeries(variant, c, p.code, from, to, usedAquo);
             st = c;
             if (series.length) break;
           }
+          if (series.length && usedAquo.aquo) liveParams.push({ code: p.code, station: st.code, ...(st.x !== undefined ? { x: st.x, y: st.y } : {}), aquo: usedAquo.aquo });
           if (!series.length) { console.log(`[RWS] ${p.code}: geen data bij ${candidates.map(c => c.code).join(', ')}`); continue; }
           used.add(`${p.code}@${st.code}`);
           // Uurwaarde = gemiddelde van de metingen in dat uur (richtingen: vectorgemiddelde).
@@ -534,7 +542,7 @@ async function collectObservations(): Promise<{ variant: string; stations: strin
       const extraUnits: Record<string, string> = {};
       const usedStations = [...new Set([...used].map(u => u.split('@')[1]))];
       const known = new Set([...used]);
-      let budget = 60; // max. extra reeksen per run (elke reeks is één verzoek)
+      let budget = opts.extras === false ? 0 : 60; // max. extra reeksen per run (elke reeks is één verzoek)
       for (const code of usedStations) {
         const st = stations.find(s => s.code === code);
         if (!st) continue;
@@ -568,7 +576,10 @@ async function collectObservations(): Promise<{ variant: string; stations: strin
       for (const p of [...hourly.values()].sort((a, b) => a.t.localeCompare(b.t))) {
         (days[p.t.slice(0, 10)] ||= []).push(clean(p));
       }
-      return { variant: variant.name, stations: [...used], days, extraUnits };
+      const live: RwsLiveConfig | undefined = liveParams.length
+        ? { variant: variant.name, url: variant.base + variant.obs, params: liveParams, updatedAt: new Date().toISOString() }
+        : undefined;
+      return { variant: variant.name, stations: [...used], days, extraUnits, live };
     } catch (e: any) {
       console.log(`[RWS ${variant.name}] mislukt: ${e.message}`);
     }
@@ -592,9 +603,90 @@ function initDb(): Firestore | null {
 // moeten altijd doorgaan), maar de run eindigt wel als mislukt zodat je het ziet.
 const saveFailures: string[] = [];
 
+// ── Metingen opslaan (samenvoegen) en de laatste uren voor laag 2 ─────────────
+// seenAt = eerste keer opgeslagen. Bestaande punten houden hun seenAt; oude punten zonder
+// seenAt krijgen er geen (daarvoor geldt de regel in src/utils/nowcast.ts).
+async function saveObservations(db: Firestore, days: Record<string, ObsPoint[]>, stationsUsed: string[], source: string, extraUnits: Record<string, string> = {}) {
+  const nowIso = new Date().toISOString();
+  for (const [date, points] of Object.entries(days)) {
+    console.log(`    ${date}: ${points.length} uren, bv. ${JSON.stringify(points[Math.floor(points.length / 2)])}`);
+    // Samenvoegen met wat er al staat: het ophaalvenster (48 u) dekt de oudste dag maar
+    // half; vervangen zou de eerdere uren van die dag wissen. Nieuwe uren gaan voor.
+    const ref = db.collection('auditObservations').doc(date);
+    const existing = (await ref.get()).data();
+    const old = (existing?.points || []) as ObsPoint[];
+    const byT = new Map(old.map(p => [p.t, p]));
+    let fresh = 0;
+    for (const p of points) {
+      const prev = byT.get(p.t);
+      const seenAt = prev ? prev.seenAt : (p.seenAt ?? nowIso);
+      if (!prev) fresh++;
+      byT.set(p.t, clean({ ...prev, ...p, seenAt, ...(prev?.extra || p.extra ? { extra: { ...prev?.extra, ...p.extra } } : {}) }));
+    }
+    const merged = [...byT.values()].sort((a, b) => a.t.localeCompare(b.t));
+    const stations = [...new Set([...(existing?.stations || []), ...stationsUsed])];
+    await ref.set({
+      date, spotId: SPOT.id, source, stations, points: merged,
+      extraUnits: { ...(existing?.extraUnits || {}), ...extraUnits },
+      updatedAt: nowIso,
+    }, { merge: true });
+    console.log(`      ${fresh} nieuwe uren${merged.length !== points.length ? `, samen ${merged.length} uren` : ''}`);
+  }
+}
+
+/** Laatste LATEST_OBS_HOURS uur uit de opgeslagen metingen (voor latestObs en de vastgelegde v2 live). */
+async function recentObs(db: Firestore): Promise<LiveObs | null> {
+  const now = Date.now(), since = now - LATEST_OBS_HOURS * 3600e3;
+  const dates = [...new Set([new Date(since).toISOString().slice(0, 10), new Date(now).toISOString().slice(0, 10)])];
+  const docs = (await Promise.all(dates.map(d => db.collection('auditObservations').doc(d).get()))).map(d => d.data()).filter(Boolean) as AuditObsDoc[];
+  const points = docs.flatMap(d => d.points || []).filter(p => Date.parse(p.t) >= since).sort((a, b) => a.t.localeCompare(b.t));
+  if (!points.length) return null;
+  const stations = [...new Set(docs.flatMap(d => d.stations || []))];
+  return { points, stations, source: 'audit', fetchedAt: new Date().toISOString() };
+}
+
+/** Snelle run (elk uur): laatste metingen ophalen, opslaan en als latestObs klaarzetten. */
+async function quickRun(db: Firestore | null) {
+  const cals = db ? (await db.collection('v2Calibration').get()).docs : [];
+  const cfg = cals.map(d => d.data() as Cal).find(c => c.rwsLive?.params?.length)?.rwsLive;
+  let days: Record<string, ObsPoint[]> = {}, stations: string[] = [], source = '';
+  if (cfg) {
+    // Zelfde code als de app (src/utils/rwsLive.ts): deze run bewijst dat die werkt.
+    const res = await fetchRwsLive(cfg, (url, body) => rwsPost(url, body), LATEST_OBS_HOURS);
+    if (res.failed.length) console.log(`[RWS live] mislukt: ${res.failed.join(', ')}`);
+    const complete = res.points.filter(p => Date.parse(p.t) + 3600e3 <= Date.now()); // alleen hele uren opslaan
+    console.log(`✓ RWS live (${cfg.variant}, zelfde code als de app): ${res.points.length} uren, ${complete.length} compleet · ${res.stations.join(', ')}`);
+    for (const p of complete) (days[p.t.slice(0, 10)] ||= []).push(p);
+    stations = res.stations; source = `rws-${cfg.variant}`;
+  }
+  if (!Object.keys(days).length) {
+    console.log(cfg ? 'RWS live leverde niets; terugval op de catalogusroute' : 'Nog geen rwsLive-configuratie; catalogusroute');
+    const obs = await collectObservations({ hours: 12, extras: false });
+    if (obs) { days = obs.days; stations = obs.stations; source = `rws-${obs.variant}`; }
+  }
+  if (!Object.keys(days).length) { console.log('✗ geen metingen'); process.exitCode = 1; return; }
+  if (!db) { console.log(`(dry run) ${Object.values(days).flat().length} uren`); return; }
+  await saveObservations(db, days, stations, source);
+  const latest = await recentObs(db);
+  for (const d of cals) await d.ref.set({ latestObs: latest }, { merge: true });
+  const last = latest?.points.at(-1);
+  console.log(`latestObs bijgewerkt voor ${cals.length} spots; laatste uur ${last?.t ?? '–'} (hs ${last?.hs ?? '–'} m, wind ${last?.windKn ?? '–'} kn)`);
+}
+
 async function main() {
-  console.log(`Voorspellingsaudit ${runAt.toISOString()} — spots ${AUDIT_SPOTS.map(c => c.spot.name).join(', ')}${DRY_RUN ? ' (DRY RUN)' : ''}`);
+  console.log(`Voorspellingsaudit ${runAt.toISOString()} — spots ${AUDIT_SPOTS.map(c => c.spot.name).join(', ')}${DRY_RUN ? ' (DRY RUN)' : ''}${QUICK ? ' (snel: alleen metingen)' : ''}`);
   const db = initDb();
+  if (QUICK) return quickRun(db);
+
+  // Metingen eerst: de vastgelegde v2 live gebruikt ze voor laag 2, net als de app.
+  const obs = await collectObservations();
+  if (!obs) {
+    console.log('✗ geen metingen van Rijkswaterstaat opgehaald');
+  } else {
+    console.log(`✓ metingen via ${obs.variant}: ${obs.stations.join(', ')}`);
+    if (db) await saveObservations(db, obs.days, obs.stations, `rws-${obs.variant}`, obs.extraUnits);
+  }
+  const liveObs = db ? await recentObs(db) : null;
 
   // De workflow draait meerdere keren per dag (GitHub start geplande runs soms uren
   // te laat of slaat ze over). De eerste run van de dag legt de verwachtingen vast;
@@ -609,7 +701,7 @@ async function main() {
     console.log(`\n── ${spot.name} (${spot.id}) ──`);
     const SOURCES: [string, () => Promise<SourceResult | null>][] = [
       ['nzsurf', () => collectNzSurf(spot)],
-      ['nzsurf-v2-live', () => collectNzSurfV2Live(spot, db)],
+      ['nzsurf-v2-live', () => collectNzSurfV2Live(spot, db, liveObs)],
       ...MODEL_FAMILIES.map(f => [f.source, () => collectModel(f, spot)] as [string, () => Promise<SourceResult>]),
       ...(cfg.stormglass ? [['stormglass', () => collectStormglass(spot)] as [string, () => Promise<SourceResult | null>]] : []),
       ['windfinder', () => collectWindfinder(`https://www.windfinder.com/forecast/${cfg.windfinder}`, 'windfinder', 'Windfinder')],
@@ -658,35 +750,6 @@ async function main() {
     }
   }
 
-  const obs = await collectObservations();
-  if (!obs) {
-    console.log('✗ geen metingen van Rijkswaterstaat opgehaald');
-  } else {
-    console.log(`✓ metingen via ${obs.variant}: ${obs.stations.join(', ')}`);
-    for (const [date, points] of Object.entries(obs.days)) {
-      console.log(`    ${date}: ${points.length} uren, bv. ${JSON.stringify(points[Math.floor(points.length / 2)])}`);
-      if (db) {
-        // Samenvoegen met wat er al staat: het ophaalvenster (48 u) dekt de oudste dag maar
-        // half; vervangen zou de eerdere uren van die dag wissen. Nieuwe uren gaan voor.
-        const ref = db.collection('auditObservations').doc(date);
-        const existing = (await ref.get()).data();
-        const old = (existing?.points || []) as ObsPoint[];
-        const byT = new Map(old.map(p => [p.t, p]));
-        for (const p of points) {
-          const prev = byT.get(p.t);
-          byT.set(p.t, { ...prev, ...p, ...(prev?.extra || p.extra ? { extra: { ...prev?.extra, ...p.extra } } : {}) });
-        }
-        const merged = [...byT.values()].sort((a, b) => a.t.localeCompare(b.t));
-        const stations = [...new Set([...(existing?.stations || []), ...obs.stations])];
-        await ref.set({
-          date, spotId: SPOT.id, source: `rws-${obs.variant}`, stations, points: merged,
-          extraUnits: { ...(existing?.extraUnits || {}), ...obs.extraUnits },
-          updatedAt: new Date().toISOString(),
-        }, { merge: true });
-        if (merged.length !== points.length) console.log(`      samengevoegd met bestaande: ${merged.length} uren`);
-      }
-    }
-  }
   console.log(`Klaar: ${ok} bronnen opgeslagen${DRY_RUN ? ' (niet echt, dry run)' : ''}.`);
 
   // Kalibratie voor NzSurf v2 in de app: per auditspot uit de laatste 35 dagen.
@@ -701,7 +764,15 @@ async function main() {
     for (const cfg of AUDIT_SPOTS) {
       const fc = all.filter(d => (d.spotId || 'ouddorp-p-noordweg') === cfg.spot.id);
       const cal = computeV2Calibration(fc, obsDocs, Date.now(), cfg.spot.id);
-      await db.collection('v2Calibration').doc(cfg.spot.id).set({ ...cal, lat: cfg.spot.lat, lng: cfg.spot.lng, updatedAt: new Date().toISOString() });
+      const calRef = db.collection('v2Calibration').doc(cfg.spot.id);
+      const prev = (await calRef.get()).data() as Cal | undefined;
+      // latestObs: laatste metingen voor laag 2; rwsLive: hoe de app de meting zelf live ophaalt.
+      const latestObs = liveObs ?? prev?.latestObs;
+      const rwsLive = obs?.live ?? prev?.rwsLive;
+      await calRef.set({
+        ...cal, lat: cfg.spot.lat, lng: cfg.spot.lng, updatedAt: new Date().toISOString(),
+        ...(latestObs ? { latestObs } : {}), ...(rwsLive ? { rwsLive } : {}),
+      });
       console.log(`v2-kalibratie ${cfg.spot.id}: wind ${cal.windPick.join('/')}, golf d1 ${Object.entries(cal.hs).map(([k, v]) => `${k} ${v[0].a}+${v[0].b}x (n${v[0].n})`).join(', ')}`);
     }
   }

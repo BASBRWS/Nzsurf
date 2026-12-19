@@ -12,6 +12,9 @@ on:
     - cron: "30 11 * * *"
     - cron: "30 17 * * *"
     - cron: "45 22 * * *"
+    # Elk uur een snelle run: alleen de laatste metingen (laag 2 van v2 live heeft een
+    # verse meting nodig; de app haalt hem ook zelf, dit is de terugval).
+    - cron: "17 * * * *"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -22,13 +25,19 @@ on:
         description: "Alleen terugtoets NzSurf v2 (leest, slaat niets op)"
         type: boolean
         default: false
+      quick:
+        description: "Snelle run: alleen de laatste metingen (zoals elk uur)"
+        type: boolean
+        default: false
       obs_hours:
         description: "Metingen van de laatste N uur ophalen (standaard 48; max 336 om gaten aan te vullen)"
         required: false
         default: "48"
 
+# Snelle en volle runs elk in hun eigen rij: anders kan een wachtende snelle run een
+# wachtende volle run vervangen (GitHub houdt per groep maar één run in de wacht).
 concurrency:
-  group: forecast-audit
+  group: forecast-audit-${{ (github.event.schedule == '17 * * * *' || inputs.quick) && 'quick' || 'full' }}
   cancel-in-progress: false
 
 jobs:
@@ -64,6 +73,7 @@ jobs:
           TZ: Europe/Amsterdam
           AUDIT_DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
           AUDIT_OBS_HOURS: ${{ inputs.obs_hours || '48' }}
+          AUDIT_QUICK: ${{ (github.event.schedule == '17 * * * *' || inputs.quick) && '1' || '0' }}
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           FIRESTORE_DATABASE_ID: ${{ vars.FIRESTORE_DATABASE_ID }}
           STORMGLASS_API_KEY: ${{ secrets.STORMGLASS_API_KEY }}
