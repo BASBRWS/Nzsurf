@@ -480,8 +480,9 @@ async function fetchRwsSeries(variant: typeof RWS_VARIANTS[number], station: { c
 }
 
 async function collectObservations(opts: { hours?: number; extras?: boolean } = {}): Promise<{ variant: string; stations: string[]; days: Record<string, ObsPoint[]>; extraUnits: Record<string, string>; live?: RwsLiveConfig } | null> {
-  // Alleen hele uren opslaan (een half uur zou later met een andere waarde overschreven worden).
-  const to = new Date(); to.setUTCMinutes(0, 0, 0);
+  // Alleen hele uren opslaan: tot 1 s vóór het hele uur. Met precies HH:00 als einde kwam de
+  // meting van HH:00 binnen als nep-uur van één waarde (en telde die mee voor laag 2).
+  const to = new Date(); to.setUTCMinutes(0, 0, 0); to.setTime(to.getTime() - 1000);
   // Standaard 48 u; AUDIT_OBS_HOURS (max 14 dagen) om gaten achteraf aan te vullen.
   const hours = opts.hours ?? Math.min(336, Math.max(24, Number(process.env.AUDIT_OBS_HOURS) || 48));
   const from = new Date(to.getTime() - hours * 3600e3);
