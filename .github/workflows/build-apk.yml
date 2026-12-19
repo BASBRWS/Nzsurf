@@ -9,6 +9,14 @@ on:
     branches:
       - main
       - claude/nzsurf-apk-screenshot-krz2px
+    # Wijzigingen die alleen de audit/workflows raken leveren geen nieuwe APK (en dus geen
+    # overbodige update-melding in de app).
+    paths-ignore:
+      - 'scripts/**'
+      - 'reports/**'
+      - '.github/workflows/forecast-audit.yml'
+      - '.github/workflows/audit-*.yml'
+      - '*.md'
   workflow_dispatch:
 
 permissions:
