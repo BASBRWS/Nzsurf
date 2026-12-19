@@ -358,7 +358,7 @@ maak 's ochtends in Secret Swell schermafbeeldingen van Ouddorp en/of de Maasvla
           })()}
 
           {/* Is er te surfen? Verwachting, variabelen, werkelijkheid en score per voorspeller */}
-          <SurfAuditBoard forecasts={forecasts} observations={observations} sources={visibleSources} reports={reports || []} spotId={AUDIT_SPOT_ID} />
+          <SurfAuditBoard forecasts={forecasts} observations={observations} sources={visibleSources} reports={reports || []} spotId={AUDIT_SPOT_ID} user={user} />
 
           {/* Variabelen tegen de boei: eerlijk vergeleken (zelfde dag vooruit, zelfde raster, zelfde momenten). */}
           <div className="rounded-2xl border border-cyan-200 bg-cyan-50/40 p-3">

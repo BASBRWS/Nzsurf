@@ -1,0 +1,38 @@
+name: Datawacht (pushbericht als data uitblijft)
+
+# Elk uur: komt de dagelijkse data nog binnen (metingen, verwachtingen, kalibratie, webcam)?
+# Zo niet: pushbericht via ntfy. Zie scripts/data-watch.ts.
+# Instellen: GitHub → Settings → Secrets and variables → Actions → New repository secret
+#   NTFY_TOPIC = je eigen geheime topicnaam; abonneer je daarop in de ntfy-app.
+
+on:
+  schedule:
+    - cron: "41 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Alleen controleren en loggen (geen pushbericht, niets opslaan)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: data-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: bun install --ignore-scripts
+      - name: Controleren
+        run: bun run scripts/data-watch.ts
+        env:
+          TZ: Europe/Amsterdam
+          WATCH_DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          FIRESTORE_DATABASE_ID: ${{ vars.FIRESTORE_DATABASE_ID }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
