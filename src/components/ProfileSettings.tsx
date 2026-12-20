@@ -409,36 +409,23 @@ export function ProfileSettings({
         />
       )}
 
+      {/* Beta: eerst de audit (samenvatting, klopt NzSurf, bronnen, te surfen); experimenten onderaan, ingeklapt. */}
       {activeSubTab === 'beta' && isAdmin && (
-        <div className="bg-white/90 backdrop-blur-md shadow-sm border border-slate-200 rounded-3xl p-8 border border-purple-500/20 bg-purple-500/5">
-           <h3 className="text-xl font-black italic uppercase text-slate-900 mb-6">Beta Laboratory</h3>
-           <p className="text-sm text-slate-600 mb-8 leading-relaxed">
-             Activeer experimentele functies zoals Live Wave Calibration. Deze tools gebruiken direct de camera en AI-beeldherkenning voor real-time spot analyse.
-           </p>
-           <button 
-            onClick={() => {
-              // This is a bit of a hack to trigger the app-level tab change if needed, 
-              // but for now we'll just advise using the main nav or I could implement a callback.
-              // Given the structure, let's assume the user wants the content here or I'll add a link.
-              window.dispatchEvent(new CustomEvent('switchTab', { detail: 'beta' }));
-            }}
-            className="w-full py-4 bg-purple-600 text-white font-bold rounded-2xl flex items-center justify-center gap-3 hover:scale-[1.02] transition-transform shadow-lg shadow-purple-500/20"
-           >
-             <Plus className="w-5 h-5" />
-             Open Live Video Lab
-           </button>
-        </div>
-      )}
-
-      {activeSubTab === 'beta' && isAdmin && (
-        <div className="mt-6">
-          <ProfileChancePanel spot={allSpots.find(s => s.id === selectedSpotId) || allSpots[0]} hours={forecastHours || []} user={user} />
-        </div>
-      )}
-
-      {activeSubTab === 'beta' && isAdmin && (
-        <div className="mt-6">
+        <div className="space-y-6">
           <ForecastAuditPanel spots={allSpots} user={user} />
+
+          <details className="rounded-3xl border border-slate-300 bg-white/90 p-4 [&[open]]:space-y-4">
+            <summary className="text-sm font-black text-slate-800 cursor-pointer min-h-[32px]">Experimenten: persoonlijke kans per uur, Live Video Lab</summary>
+            <ProfileChancePanel spot={allSpots.find(s => s.id === selectedSpotId) || allSpots[0]} hours={forecastHours || []} user={user} />
+            <div className="rounded-2xl border border-slate-200 p-4 space-y-3">
+              <p className="text-sm text-slate-700">Live Video Lab: golfhoogte schatten met de camera van je telefoon en AI-beeldherkenning.</p>
+              <button
+                onClick={() => window.dispatchEvent(new CustomEvent('switchTab', { detail: 'beta' }))}
+                className="min-h-[44px] px-4 bg-slate-900 text-white text-sm font-bold rounded-xl inline-flex items-center gap-2 cursor-pointer">
+                <Plus className="w-4 h-4" aria-hidden /> Open Live Video Lab
+              </button>
+            </div>
+          </details>
         </div>
       )}
 
