@@ -11,6 +11,33 @@ import { SUMMARY_PROMPT } from '../utils/auditDigest';
 interface Summary { kop: string; punten: string[]; actie?: string; at: string; via: string }
 const KEY = (spotId: string, period: string) => `nzs_audit_summary_${spotId}_${period}`;
 
+/**
+ * Antwoord van de AI omzetten. Ruim: andere sleutelnamen, punten als tekst, of helemaal geen
+ * JSON (dan de tekst zelf, in alinea's). Leeg antwoord → duidelijke fout met wat er terugkwam.
+ */
+export function parseSummary(text: string): Summary {
+  const base = { at: new Date().toISOString(), via: aiProviderLabel() };
+  const clean = (text || '').replace(/```(?:json)?/gi, '').trim();
+  if (!clean) throw new Error('De AI gaf een leeg antwoord. Probeer het opnieuw.');
+  const m = clean.match(/\{[\s\S]*\}/);
+  let j: any = null;
+  if (m) { try { j = JSON.parse(m[0]); } catch { j = null; } }
+  if (j && typeof j === 'object') {
+    const o = j.samenvatting && typeof j.samenvatting === 'object' ? j.samenvatting : j;
+    const kop = o.kop ?? o.titel ?? o.headline ?? o.oordeel ?? (typeof j.samenvatting === 'string' ? j.samenvatting : undefined);
+    let punten = o.punten ?? o.bevindingen ?? o.points ?? o.bullets;
+    if (typeof punten === 'string') punten = punten.split(/\n+|(?<=\.)\s+(?=[A-Z])/).map((x: string) => x.replace(/^[-•*\d.)\s]+/, '').trim()).filter(Boolean);
+    const actie = o.actie ?? o.volgende_stap ?? o.advies ?? o.action;
+    if (kop || Array.isArray(punten)) {
+      return { kop: String(kop || 'Samenvatting'), punten: (Array.isArray(punten) ? punten : []).map(String).slice(0, 6), actie: actie ? String(actie) : undefined, ...base };
+    }
+  }
+  // Geen bruikbare JSON: toon de tekst zelf.
+  const lines = clean.split(/\n+/).map(l => l.replace(/^[-•*#\s]+/, '').trim()).filter(Boolean);
+  if (!lines.length) throw new Error(`Onverwacht antwoord van de AI: ${clean.slice(0, 160)}`);
+  return { kop: lines[0], punten: lines.slice(1, 7), ...base };
+}
+
 export function AuditSummary({ spotId, periodKey, makeDigest }: {
   spotId: string; periodKey: string; makeDigest: () => Promise<unknown>;
 }) {
@@ -27,11 +54,11 @@ export function AuditSummary({ spotId, periodKey, makeDigest }: {
     setBusy(true); setError(null);
     try {
       const digest = await makeDigest();
-      const text = await generateViaServer({ contents: [{ text: SUMMARY_PROMPT(digest) }] });
-      const m = text.match(/\{[\s\S]*\}/);
-      const j = m ? JSON.parse(m[0]) : null;
-      if (!j?.kop || !Array.isArray(j.punten)) throw new Error('De AI gaf geen bruikbare samenvatting terug.');
-      const s: Summary = { kop: String(j.kop), punten: j.punten.map(String).slice(0, 6), actie: j.actie ? String(j.actie) : undefined, at: new Date().toISOString(), via: aiProviderLabel() };
+      const text = await generateViaServer({
+        contents: [{ text: SUMMARY_PROMPT(digest) }],
+        config: { responseMimeType: 'application/json', temperature: 0.2 },
+      });
+      const s = parseSummary(text);
       setSum(s);
       try { localStorage.setItem(KEY(spotId, periodKey), JSON.stringify(s)); } catch { /* geen opslag */ }
     } catch (e: any) {

@@ -199,7 +199,9 @@ export function ForecastAuditPanel({ spots = [], user }: { spots?: SurfSpot[]; u
   // Statusregel: komt de data binnen? (De datawacht stuurt bij uitval ook een pushbericht.)
   const st = forecasts ? auditStatus(forecasts, observations) : null;
   const ageH = (iso?: string) => (iso ? (Date.now() - Date.parse(iso)) / 3600e3 : Infinity);
+  // De audit noemt een ophaaldag naar de UTC-datum; rond middernacht scheelt dat een dag met NL.
   const todayNl = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Amsterdam' });
+  const isToday = (d?: string) => !!d && (d === todayNl || d === new Date().toISOString().slice(0, 10));
   const surflineOld = !!st && (!st.surflineLast || ageH(`${st.surflineLast}T12:00:00Z`) > 36);
   const collectDue = canCollectInApp() && surflineOld;
   const chip = (ok: boolean, text: string) => (
@@ -210,8 +212,8 @@ export function ForecastAuditPanel({ spots = [], user }: { spots?: SurfSpot[]; u
   const statusLine = st ? (
     <div className="flex flex-wrap gap-1.5 text-[12px]" aria-label="Datastatus">
       {chip(ageH(st.lastObsHour) < 4, st.lastObsHour ? `meting ${new Date(Date.parse(st.lastObsHour) + 3600e3).toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' })}` : 'geen meting')}
-      {chip(st.lastRunDate === todayNl && st.sourcesWithData >= st.sourcesLastRun - 2, `bronnen ${st.sourcesWithData}/${st.sourcesLastRun}${st.lastRunDate === todayNl ? ' vandaag' : ` (${st.lastRunDate})`}`)}
-      {chip(!surflineOld, st.surflineLast ? `Surfline ${st.surflineLast === todayNl ? 'vandaag' : st.surflineLast.slice(5).split('-').reverse().join('-')}` : 'Surfline nooit')}
+      {chip(isToday(st.lastRunDate) && st.sourcesWithData >= st.sourcesLastRun - 2, `bronnen ${st.sourcesWithData}/${st.sourcesLastRun}${isToday(st.lastRunDate) ? ' vandaag' : ` (${st.lastRunDate})`}`)}
+      {chip(!surflineOld, st.surflineLast ? `Surfline ${isToday(st.surflineLast) ? 'vandaag' : st.surflineLast.slice(5).split('-').reverse().join('-')}` : 'Surfline nooit')}
     </div>
   ) : null;
 
