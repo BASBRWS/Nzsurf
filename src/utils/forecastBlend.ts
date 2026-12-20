@@ -54,7 +54,9 @@ export const BLEND_DEFAULTS: BlendOptions = {
   priorRmse: { hs: 0.35, tp: 1.0, windKn: 4.0, windDir: 25 },
   minWindForDir: 5,
   exclude: { ecmwf: ['hs', 'tp'] },
-  slopeRange: [0.5, 2.0],
+  // Helling hooguit ±25%: in de terugtoets (20–28 nov) even goed als vrij, maar zonder
+  // dat een korte reeks kleine golven grote swell met ×1,3–2 opblaast.
+  slopeRange: [0.8, 1.25],
 };
 
 const OBS_FIELD: Record<BlendVar, keyof ObsPoint> = { hs: 'hs', tp: 'tm02', windKn: 'windKn', windDir: 'windDir' };

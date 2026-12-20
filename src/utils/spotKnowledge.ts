@@ -178,13 +178,17 @@ const PROFILES: SpotProfile[] = [
     label: 'Maasvlakte',
     anchors: [{ lat: 51.97, lng: 4.0, radiusKm: 6 }],
     keywords: ['maasvlakte'],
-    damping: 1.0, // pakt veel meer swell dan Walcheren (ca. 1,5–2×)
-    // Audit 28-11-2026: bij landwind geven de modellen de golfrichting 30–45° te oostelijk
-    // (model 37–53°, boei Maasgeul 6–15°), waardoor de richting in de dode zone valt
-    // (blootstelling 0,07 → spot ~0,1 m). Webcam zag dan 0,2–0,5 m, de boei 0,3–0,9 m; in
-    // 178 van de 190 'dode' uren kwam de golf volgens de boei uit een open richting.
-    // Ondergrens 0,35: in de terugtoets van 10 naar 3 keer ten onrechte 'plat'.
-    minExposure: 0.35,
+    // Webcam 18-10 t/m 13-12-2026 (41 metingen met verwachting): aan het strand komt ±45% van
+    // de modelhoogte aan, bij elke golfrichting (W–N: 0,45; O–Z: 0,47). De oude vertaling
+    // (demping 1,0, blootstelling per richting met ondergrens 0,35) gaf bij W-swell de volle
+    // modelhoogte (1,4–2,0 m, webcam 0,4–1,0) en bij landwind 0,07–0,2 m (webcam 0,3–0,4):
+    // gemiddelde fout 0,36 m, 0,26 m te hoog. Nu demping 0,5 en ondergrens 0,8 (richting
+    // telt nog licht mee): 0,13 m, zonder vaste afwijking.
+    // Let op: de webcam-AI schat vaak 0,3–0,5 m (weinig spreiding); herzien bij meer metingen.
+    // Eerder (audit 28-11-2026): bij landwind geven de modellen de golfrichting 30–45° te
+    // oostelijk (model 37–53°, boei Maasgeul 6–15°); daarom ook geen harde 'dode zone' meer.
+    damping: 0.5,
+    minExposure: 0.8,
     tide: (level) => tideDefaultNorthSea(level),
   },
   {
