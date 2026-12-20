@@ -22,6 +22,8 @@ import { SurfSpot, UserProfile } from '../types';
 import { ChanceTestPanel } from './ChanceTestPanel';
 import { V2CheckPanel } from './V2CheckPanel';
 import { BronnenOverzicht } from './BronnenOverzicht';
+import { AuditSummary } from './AuditSummary';
+import { auditStatus, buildAuditDigest } from '../utils/auditDigest';
 import {
   AuditForecastDoc, AuditObsDoc, AuditParam, auditView, cleanObservations, SpotReportLike, PARAMS, LEAD_BUCKETS, LeadBucket, MIN_N,
   buildPairs, scorePairs, toCsv, Pair,
@@ -193,110 +195,156 @@ export function ForecastAuditPanel({ spots = [], user }: { spots?: SurfSpot[]; u
     }
   };
 
+  const periodLabel = PERIODS.find(p => p.key === period)?.label === 'Alles' ? 'alle data' : `laatste ${PERIODS.find(p => p.key === period)?.label}`;
+  // Statusregel: komt de data binnen? (De datawacht stuurt bij uitval ook een pushbericht.)
+  const st = forecasts ? auditStatus(forecasts, observations) : null;
+  const ageH = (iso?: string) => (iso ? (Date.now() - Date.parse(iso)) / 3600e3 : Infinity);
+  const todayNl = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Amsterdam' });
+  const surflineOld = !!st && (!st.surflineLast || ageH(`${st.surflineLast}T12:00:00Z`) > 36);
+  const collectDue = canCollectInApp() && surflineOld;
+  const chip = (ok: boolean, text: string) => (
+    <span className={cn('inline-flex items-center gap-1 rounded-full border px-2 py-0.5', ok ? 'border-emerald-300 text-emerald-800 bg-emerald-50' : 'border-amber-300 text-amber-900 bg-amber-50')}>
+      <span aria-hidden>{ok ? '✓' : '!'}</span>{text}
+    </span>
+  );
+  const statusLine = st ? (
+    <div className="flex flex-wrap gap-1.5 text-[12px]" aria-label="Datastatus">
+      {chip(ageH(st.lastObsHour) < 4, st.lastObsHour ? `meting ${new Date(Date.parse(st.lastObsHour) + 3600e3).toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' })}` : 'geen meting')}
+      {chip(st.lastRunDate === todayNl && st.sourcesWithData >= st.sourcesLastRun - 2, `bronnen ${st.sourcesWithData}/${st.sourcesLastRun}${st.lastRunDate === todayNl ? ' vandaag' : ` (${st.lastRunDate})`}`)}
+      {chip(!surflineOld, st.surflineLast ? `Surfline ${st.surflineLast === todayNl ? 'vandaag' : st.surflineLast.slice(5).split('-').reverse().join('-')}` : 'Surfline nooit')}
+    </div>
+  ) : null;
+
   return (
     <div className="bg-white/90 border border-slate-200 rounded-3xl p-4 sm:p-6 space-y-5">
-      <div>
-        <h3 className="text-lg font-black uppercase text-slate-900 flex items-center gap-2"><Trophy className="w-5 h-5 text-amber-500" /> Voorspellingsaudit — {auditSpot.name}</h3>
-        <div className="flex gap-1 mt-2">
+      {/* Kop: spot en periode gelden voor de hele pagina. */}
+      <div className="space-y-2">
+        <h3 className="text-lg font-black uppercase text-slate-900 flex items-center gap-2"><Trophy className="w-5 h-5 text-amber-500" aria-hidden /> Audit — {auditSpot.name}</h3>
+        <div role="radiogroup" aria-label="Spot" className="flex flex-wrap gap-1.5">
           {AUDIT_SPOTS.map(sp => (
-            <button key={sp.id} onClick={() => chooseSpot(sp.id)}
-              className={cn('text-xs font-bold px-3 py-1.5 rounded-lg border cursor-pointer', sp.id === spotId ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-300')}>
+            <button key={sp.id} role="radio" aria-checked={sp.id === spotId} onClick={() => chooseSpot(sp.id)}
+              className={cn('min-h-[40px] px-3 rounded-full border text-[13px] font-semibold cursor-pointer', sp.id === spotId ? 'bg-[color:var(--tide-ink)] text-[color:var(--tide-sand)] border-[color:var(--tide-ink)]' : 'bg-white text-slate-700 border-slate-300')}>
               {sp.name}
             </button>
           ))}
         </div>
-        <p className="text-xs text-slate-600 mt-1">
-          Elke dag legt een workflow de verwachtingen van alle bronnen vast (de eerste ophaalronde van de dag); 4× per dag vult hij de metingen van Rijkswaterstaat aan (golven: {auditSpot.buoy}; wind: Europlatform). De Maasvlakte wordt sinds 20 okt 2026 vastgelegd.
-          Fout = verwachting − meting. MAE = gemiddelde afwijking, bias = structureel te hoog (+) of te laag (−).
-          Onder {MIN_N} metingen is een score nog niet betrouwbaar.
-        </p>
+        <div role="radiogroup" aria-label="Periode" className="flex flex-wrap gap-1.5">
+          {PERIODS.map(p => (
+            <button key={p.key} role="radio" aria-checked={p.key === period} onClick={() => setPeriod(p.key)}
+              className={cn('min-h-[40px] px-3 rounded-full border text-[13px] cursor-pointer', p.key === period ? 'bg-slate-200 text-slate-900 border-slate-400 font-semibold' : 'bg-white text-slate-700 border-slate-300')}>
+              {p.label}
+            </button>
+          ))}
+        </div>
+        {statusLine}
+        <details className="text-[12px] text-slate-600">
+          <summary className="cursor-pointer font-semibold">Hoe werkt deze audit?</summary>
+          <p className="mt-1">
+            Elke dag legt een workflow de verwachtingen van alle bronnen vast; elk uur haalt hij de metingen van Rijkswaterstaat op (golf: {auditSpot.buoy}; wind: Lichteiland Goeree, eerder Europlatform).
+            Fout = verwachting − meting. MAE = gemiddelde afwijking; bias = structureel te hoog (+) of te laag (−). Onder {MIN_N} metingen is een score nog niet betrouwbaar.
+          </p>
+        </details>
       </div>
+
+      {/* 1. AI-samenvatting: alleen op verzoek (knop). */}
+      {forecasts && (
+        <AuditSummary spotId={spotId} periodKey={String(period)} makeDigest={async () => {
+          let webcamLast: string | undefined;
+          try { webcamLast = (await loadWebcamMeasurements())[0]?.runAt; } catch { /* zonder webcam */ }
+          return buildAuditDigest({ forecasts, observations, pairs: allPairs, spotId, spotName: auditSpot.name, periodLabel, user,
+            status: auditStatus(forecasts, observations, webcamLast), labelOf: fairLabel });
+        }} />
+      )}
 
       {/* Klopt NzSurf v2? Persoonlijk advies en algemene voorspelling, alleen v2 live, in gewone taal. */}
       <V2CheckPanel user={user} spots={spots} pairs={allPairs} forecasts={forecasts} observations={observations} spotId={spotId} spotName={auditSpot.name}
-        periodLabel={PERIODS.find(p => p.key === period)?.label === 'Alles' ? 'alle data' : `laatste ${PERIODS.find(p => p.key === period)?.label}`} />
-
-      {/* Surfline en surfnerd weren de GitHub-servers; de app op de telefoon haalt ze op. */}
-      {canCollectInApp() ? (
-        <div className="rounded-xl border border-slate-200 p-3 space-y-1.5">
-          <button
-            disabled={appCollect.busy}
-            onClick={async () => {
-              setAppCollect({ busy: true });
-              const results = await runAppAuditCollect().catch((e: any) => [`fout: ${e?.message || e}`]);
-              setAppCollect({ busy: false, results: results || [] });
-            }}
-            className="text-xs font-bold px-3 py-2 rounded-xl bg-slate-900 text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-          >
-            {appCollect.busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />} Surfline &amp; surfnerd nu ophalen
-          </button>
-          <p className="text-[11px] text-slate-500">Opent ±40–120 s een browservenster (Ouddorp én Maasvlakte). Verschijnt er een Cloudflare-vinkje ("Ik ben een mens"), tik dat dan aan. De app vraagt hier ook 1x per dag om bij openen.</p>
-          {appCollect.results && <ul className="text-[11px] font-mono text-slate-700">{appCollect.results.map(r => <li key={r}>{r}</li>)}</ul>}
-        </div>
-      ) : (
-        <p className="text-[11px] text-slate-500">Surfline en surfnerd worden opgehaald door de Android-app (browservenster, 1x per dag); op de website kan dat niet.</p>
-      )}
-
-      {/* Secret Swell heeft alleen een app: schermafbeelding → AI → bron "secretswell". */}
-      <div className="rounded-xl border border-slate-200 p-3 space-y-1.5">
-        {canScanApp() && (
-          <button disabled={swell.busy} onClick={async () => {
-            setSwell({ busy: true, lines: ['Even toestemming geven…'] });
-            try {
-              const r = await scanAndImportSecretSwell(st => setSwell({ busy: true, lines: [st] }));
-              setSwell({ busy: false, lines: [`✓ ${r.points} punten opgeslagen (meegekeken)`, ...r.summary] });
-            } catch (err: any) {
-              setSwell({ busy: false, lines: String(err?.message || err).split(' | ').map(l => (l.startsWith('✗') ? l : `✗ ${l}`)) });
-            }
-          }} className="mr-2 mb-1 text-xs font-bold px-3 py-2 rounded-xl bg-cyan-700 text-white inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50">
-            {swell.busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Eye className="w-3.5 h-3.5" />} Scan Secret Swell
-          </button>
-        )}
-        <label className={cn('text-xs font-bold px-3 py-2 rounded-xl bg-slate-900 text-white inline-flex items-center gap-1.5 cursor-pointer', swell.busy && 'opacity-50 pointer-events-none')}>
-          {swell.busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Camera className="w-3.5 h-3.5" />} Secret Swell: schermafbeelding(en) toevoegen
-          <input type="file" accept="image/*" multiple className="hidden" onChange={async e => {
-            const files = [...(e.target.files || [])];
-            e.target.value = '';
-            if (!files.length) return;
-            setSwell({ busy: true });
-            try {
-              const r = await importSecretSwellScreenshots(files);
-              setSwell({ busy: false, lines: [`✓ ${r.points} punten opgeslagen`, ...r.summary] });
-            } catch (err: any) {
-              // Eén regel per overgeslagen schermafbeelding, zonder dubbel ✗.
-              setSwell({ busy: false, lines: String(err?.message || err).split(' | ').map(l => (l.startsWith('✗') ? l : `✗ ${l}`)) });
-            }
-          }} />
-        </label>
-        <p className="text-[11px] text-slate-500">
-maak 's ochtends in Secret Swell schermafbeeldingen van Ouddorp en/of de Maasvlakte: het dashboard en/of de spotpagina met de uurtabel
-          (doorscrollen mag; kies ze allemaal in één keer, beide spots door elkaar). De AI leest de spotnaam en de getallen en koppelt elke
-          schermafbeelding aan de juiste spot; controleer ze hieronder. Andere spots worden overgeslagen. Latere uploads op dezelfde dag vullen aan.
-        </p>
-        {swell.lines && <ul className="text-[11px] font-mono text-slate-700">{swell.lines.map(l => <li key={l}>{l}</li>)}</ul>}
-      </div>
-
-      {/* Webcam Maasvlakte: golf aan het strand naast de boei Maasgeul 2. */}
-      <WebcamPanel observations={observations} onDownload={download} enabled={canCollectInApp()} spots={spots} />
+        periodLabel={periodLabel} />
 
       {error && <p className="text-sm text-rose-700 bg-rose-50 border border-rose-200 rounded-xl p-3">Kon de auditdata niet laden: {error}</p>}
       {!forecasts && !error && <div className="flex items-center gap-2 text-sm text-slate-500"><Loader2 className="w-4 h-4 animate-spin" /> Laden…</div>}
 
       {forecasts && (
         <>
-          <p className="text-[11px] font-mono text-slate-500">
-            {new Set(forecasts.map(f => f.runDate)).size} ophaaldagen · {forecasts.length} verwachtingen · {observations.length} meetdagen · {allPairs.length} vergelijkingen
-          </p>
-
           {/* Overzicht: welke bron voorspelt de zee het best (ranglijst, te hoog/laag, tabel, tijdreeks, afkomst, dekking). */}
           <div className="rounded-2xl border border-slate-300 bg-[#f7f4ec] p-3 sm:p-4">
             <BronnenOverzicht forecasts={forecasts} observations={observations} pairs={allPairs} spotName={auditSpot.name}
-              periodLabel={PERIODS.find(p => p.key === period)?.label === 'Alles' ? 'alle data' : `laatste ${PERIODS.find(p => p.key === period)?.label}`} />
+              periodLabel={periodLabel} />
           </div>
+
+          {/* 4. Wie zegt terecht "ga surfen"? (algemeen en persoonlijk; de andere tabbladen voor analyse) */}
+          <SurfAuditBoard forecasts={forecasts} observations={observations} sources={visibleSources} reports={reports || []} spotId={AUDIT_SPOT_ID} user={user} initialTab="score" />
+
+          {/* 5. Data verzamelen: wat de app zelf ophaalt. Open als er iets achterloopt. */}
+          <details className="rounded-2xl border border-slate-300 p-3 [&[open]]:space-y-3" open={collectDue}>
+            <summary className="text-sm font-black text-slate-800 cursor-pointer min-h-[32px]">Data verzamelen: Surfline, surfnerd, Secret Swell, webcam{collectDue ? ' — er loopt iets achter' : ''}</summary>
+            {/* Surfline en surfnerd weren de GitHub-servers; de app op de telefoon haalt ze op. */}
+            {canCollectInApp() ? (
+              <div className="rounded-xl border border-slate-200 p-3 space-y-1.5">
+                <button
+                  disabled={appCollect.busy}
+                  onClick={async () => {
+                    setAppCollect({ busy: true });
+                    const results = await runAppAuditCollect().catch((e: any) => [`fout: ${e?.message || e}`]);
+                    setAppCollect({ busy: false, results: results || [] });
+                  }}
+                  className="text-xs font-bold px-3 py-2 rounded-xl bg-slate-900 text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {appCollect.busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />} Surfline &amp; surfnerd nu ophalen
+                </button>
+                <p className="text-[11px] text-slate-500">Opent ±40–120 s een browservenster (Ouddorp én Maasvlakte). Verschijnt er een Cloudflare-vinkje ("Ik ben een mens"), tik dat dan aan. De app vraagt hier ook 1x per dag om bij openen.</p>
+                {appCollect.results && <ul className="text-[11px] font-mono text-slate-700">{appCollect.results.map(r => <li key={r}>{r}</li>)}</ul>}
+              </div>
+            ) : (
+              <p className="text-[11px] text-slate-500">Surfline en surfnerd worden opgehaald door de Android-app (browservenster, 1x per dag); op de website kan dat niet.</p>
+            )}
+
+            {/* Secret Swell heeft alleen een app: schermafbeelding → AI → bron "secretswell". */}
+            <div className="rounded-xl border border-slate-200 p-3 space-y-1.5">
+              {canScanApp() && (
+                <button disabled={swell.busy} onClick={async () => {
+                  setSwell({ busy: true, lines: ['Even toestemming geven…'] });
+                  try {
+                    const r = await scanAndImportSecretSwell(st => setSwell({ busy: true, lines: [st] }));
+                    setSwell({ busy: false, lines: [`✓ ${r.points} punten opgeslagen (meegekeken)`, ...r.summary] });
+                  } catch (err: any) {
+                    setSwell({ busy: false, lines: String(err?.message || err).split(' | ').map(l => (l.startsWith('✗') ? l : `✗ ${l}`)) });
+                  }
+                }} className="mr-2 mb-1 text-xs font-bold px-3 py-2 rounded-xl bg-cyan-700 text-white inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50">
+                  {swell.busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Eye className="w-3.5 h-3.5" />} Scan Secret Swell
+                </button>
+              )}
+              <label className={cn('text-xs font-bold px-3 py-2 rounded-xl bg-slate-900 text-white inline-flex items-center gap-1.5 cursor-pointer', swell.busy && 'opacity-50 pointer-events-none')}>
+                {swell.busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Camera className="w-3.5 h-3.5" />} Secret Swell: schermafbeelding(en) toevoegen
+                <input type="file" accept="image/*" multiple className="hidden" onChange={async e => {
+                  const files = [...(e.target.files || [])];
+                  e.target.value = '';
+                  if (!files.length) return;
+                  setSwell({ busy: true });
+                  try {
+                    const r = await importSecretSwellScreenshots(files);
+                    setSwell({ busy: false, lines: [`✓ ${r.points} punten opgeslagen`, ...r.summary] });
+                  } catch (err: any) {
+                    // Eén regel per overgeslagen schermafbeelding, zonder dubbel ✗.
+                    setSwell({ busy: false, lines: String(err?.message || err).split(' | ').map(l => (l.startsWith('✗') ? l : `✗ ${l}`)) });
+                  }
+                }} />
+              </label>
+              <p className="text-[11px] text-slate-500">
+maak 's ochtends in Secret Swell schermafbeeldingen van Ouddorp en/of de Maasvlakte: het dashboard en/of de spotpagina met de uurtabel
+                (doorscrollen mag; kies ze allemaal in één keer, beide spots door elkaar). De AI leest de spotnaam en de getallen en koppelt elke
+                schermafbeelding aan de juiste spot; controleer ze hieronder. Andere spots worden overgeslagen. Latere uploads op dezelfde dag vullen aan.
+              </p>
+              {swell.lines && <ul className="text-[11px] font-mono text-slate-700">{swell.lines.map(l => <li key={l}>{l}</li>)}</ul>}
+            </div>
+
+            {/* Webcam Maasvlakte: golf aan het strand naast de boei Maasgeul 2. */}
+            <WebcamPanel observations={observations} onDownload={download} enabled={canCollectInApp()} spots={spots} />
+
+          </details>
 
           {/* Uitgebreid: alle bronnen, v1 en v2-nagerekend. Voor analyse; het antwoord staat hierboven. */}
           <details className="rounded-2xl border border-slate-300 p-3 [&[open]]:space-y-5">
-            <summary className="text-sm font-black text-slate-800 cursor-pointer">Uitgebreid: alle bronnen en tabellen (ook v1 en v2-nagerekend)</summary>
+            <summary className="text-sm font-black text-slate-800 cursor-pointer min-h-[32px]">Uitgebreid: analyse, filters, export en spotrapporten</summary>
 
           {/* Kans tegen werkelijkheid: NzSurf nu, test (persoonlijk) en NzSurf v2 tegen het webcamoordeel. */}
           {user && <ChanceTestPanel user={user} spots={spots} audit={forecasts || []} />}
@@ -322,17 +370,16 @@ maak 's ochtends in Secret Swell schermafbeeldingen van Ouddorp en/of de Maasvla
             const short = (l: string) => l.replace(/^Wind ≥ /, '≥ ').replace(/^Golf ≥ /, '≥ ').replace(/^Alle wind$|^Alle golven$|^Alle looptijden$/, 'Alles').replace(/ \(.*\)$/, '');
             const rows: { name: string; value: string; set: (v: string) => void; opts: { v: string; l: string }[] }[] = [
               { name: 'Variabele', value: param, set: v => setParam(v as AuditParam), opts: PARAMS.map(p => ({ v: p.key, l: p.key === 'tpPeak' ? 'Piekperiode' : p.label })) },
-              { name: 'Periode', value: String(period), set: v => setPeriod(Number(v)), opts: PERIODS.map(p => ({ v: String(p.key), l: p.label })) },
               { name: 'Wind', value: String(minWind), set: v => setMinWind(Number(v)), opts: WIND_FILTERS.map(f => ({ v: String(f.key), l: short(f.label) })) },
               { name: 'Golf', value: String(minWave), set: v => setMinWave(Number(v)), opts: WAVE_FILTERS.map(f => ({ v: String(f.key), l: short(f.label) })) },
             ];
-            const changed = period !== 30 || minWind !== 0 || minWave !== 0;
+            const changed = minWind !== 0 || minWave !== 0;
             return (
               <div className="rounded-2xl border border-slate-200 bg-white p-3 space-y-2.5">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide text-slate-500"><Filter className="w-3.5 h-3.5" /> Filters</div>
                   {changed && (
-                    <button onClick={() => { setPeriod(30); setBucket('all'); setMinWind(0); setMinWave(0); }}
+                    <button onClick={() => { setBucket('all'); setMinWind(0); setMinWave(0); }}
                       className="text-[12px] underline underline-offset-2 text-slate-600 cursor-pointer">standaard</button>
                   )}
                 </div>
@@ -357,9 +404,6 @@ maak 's ochtends in Secret Swell schermafbeeldingen van Ouddorp en/of de Maasvla
             );
           })()}
 
-          {/* Is er te surfen? Verwachting, variabelen, werkelijkheid en score per voorspeller */}
-          <SurfAuditBoard forecasts={forecasts} observations={observations} sources={visibleSources} reports={reports || []} spotId={AUDIT_SPOT_ID} user={user} />
-
           {/* Variabelen tegen de boei: eerlijk vergeleken (zelfde dag vooruit, zelfde raster, zelfde momenten). */}
           <div className="rounded-2xl border border-cyan-200 bg-cyan-50/40 p-3">
             <FairCompare title="Op zee, tegen de boei: eerlijk vergeleken" forecasts={forecasts} observations={observations}
@@ -367,7 +411,6 @@ maak 's ochtends in Secret Swell schermafbeeldingen van Ouddorp en/of de Maasvla
             {(minWind || minWave) ? <p className="text-[11px] text-slate-600 mt-2">Filter wind/golf actief: alleen momenten met {minWind ? `gemeten wind ≥ ${minWind} kn` : ''}{minWind && minWave ? ' en ' : ''}{minWave ? `gemeten golf ≥ ${String(minWave).replace('.', ',')} m` : ''} (geldt voor de variabelen, niet voor "Te surfen?").</p> : null}
           </div>
 
-          </details>
 
           {/* Export */}
           <div className="flex flex-wrap gap-2">
@@ -395,6 +438,7 @@ maak 's ochtends in Secret Swell schermafbeeldingen van Ouddorp en/of de Maasvla
           <p className="text-[10px] text-slate-500">CSV gebruikt puntkomma's en decimale komma's en opent direct in Excel. In de app opent een export het deelmenu: kies "Opslaan in Bestanden", Drive of mail.</p>
 
           <SpotReportAudit reports={reports} reportsError={reportsError} auditDocs={forecasts} auditSpotId={AUDIT_SPOT_ID} onDownload={download} />
+          </details>
         </>
       )}
     </div>
