@@ -61,6 +61,12 @@ async function main() {
   const sa = process.env.FIREBASE_SERVICE_ACCOUNT;
   if (!sa) throw new Error('Ontbrekende env-var: FIREBASE_SERVICE_ACCOUNT');
   if (!TOPIC && !DRY) console.log('::warning title=Datawacht::NTFY_TOPIC ontbreekt: problemen worden alleen gelogd, er gaat geen pushbericht uit.');
+  if (process.env.WATCH_TEST_PUSH === '1') {
+    if (!TOPIC) throw new Error('NTFY_TOPIC ontbreekt: geen testbericht mogelijk');
+    await push('NzSurf: testbericht', 'Als je dit ziet, komen meldingen van de datawacht aan.', 'default', 'white_check_mark');
+    console.log('Testbericht verstuurd.');
+    return;
+  }
   const db = getFirestore(initializeApp({ credential: cert(JSON.parse(sa)) }), DATABASE_ID);
   const now = Date.now(), { day: today, hour } = nlNow();
   const problems = new Map<string, string>();
