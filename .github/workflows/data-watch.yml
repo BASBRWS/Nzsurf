@@ -12,6 +12,10 @@ on:
     - cron: "41 * * * *"
   workflow_dispatch:
     inputs:
+      test_push:
+        description: "Alleen een testbericht naar ntfy sturen"
+        type: boolean
+        default: false
       dry_run:
         description: "Alleen controleren en loggen (geen pushbericht, niets opslaan)"
         type: boolean
@@ -35,6 +39,7 @@ jobs:
         env:
           TZ: Europe/Amsterdam
           WATCH_DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+          WATCH_TEST_PUSH: ${{ inputs.test_push && '1' || '0' }}
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           FIRESTORE_DATABASE_ID: ${{ vars.FIRESTORE_DATABASE_ID }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
