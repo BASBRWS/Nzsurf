@@ -16,7 +16,7 @@ import { buildV2Docs, V2_SOURCE } from '../utils/forecastV2';
 import { buildFullReport } from '../utils/auditReport';
 import { htmlToPdfBase64 } from '../utils/reportPdf';
 import { FileText } from 'lucide-react';
-import { WebcamPanel } from './WebcamPanel';
+import { WebcamPanel, WebcamQuick } from './WebcamPanel';
 import { loadWebcamMeasurements } from '../services/webcamMeasure';
 import { SurfSpot, UserProfile } from '../types';
 import { ChanceTestPanel } from './ChanceTestPanel';
@@ -239,6 +239,7 @@ export function ForecastAuditPanel({ spots = [], user }: { spots?: SurfSpot[]; u
           ))}
         </div>
         {statusLine}
+        <WebcamQuick spots={spots} enabled={canCollectInApp()} />
         <details className="text-[12px] text-slate-600">
           <summary className="cursor-pointer font-semibold">Hoe werkt deze audit?</summary>
           <p className="mt-1">
