@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useMemo, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useMemo, useRef, lazy, Suspense } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { UserProfile, SurfSpot, ForecastData, SurfAdvice, SharedSpot } from './types';
 import { INITIAL_USER, DEFAULT_SPOTS } from './constants';
@@ -190,28 +190,63 @@ export default function App() {
 
   // Voorspellingsaudit: Surfline en surfnerd weren servers; de admin-app haalt ze op
   // via een browservenster. Omdat er een venster opent, vragen we het 1x per dag.
+  // Webcam Maasvlakte: ook een zichtbaar venster (YouTube), dus ook bij openen vragen,
+  // als het licht is en de laatste meting een paar uur oud is.
   const [auditPrompt, setAuditPrompt] = useState<'hidden' | 'ask' | 'busy' | string>('hidden');
+  const [auditDue, setAuditDue] = useState<{ collect: boolean; webcam: boolean }>({ collect: false, webcam: false });
+  const [auditBusy, setAuditBusy] = useState('');
+  const auditPromptRef = useRef(auditPrompt);
+  auditPromptRef.current = auditPrompt;
   useEffect(() => {
     const email = authUser?.email?.toLowerCase();
     if (!isOwnerEmail(email)) return;
     if (!Capacitor.isNativePlatform()) return;
-    import('./services/auditCollector')
-      .then(m => { if (m.appCollectDueToday()) setAuditPrompt('ask'); })
-      .catch(() => {});
+    const check = () => {
+      if (auditPromptRef.current !== 'hidden' || document.visibilityState !== 'visible') return;
+      Promise.all([import('./services/auditCollector'), import('./services/webcamMeasure')])
+        .then(([a, w]) => {
+          const due = { collect: a.appCollectDueToday(), webcam: w.webcamDueNow() };
+          if (due.collect || due.webcam) { setAuditDue(due); setAuditPrompt('ask'); }
+        })
+        .catch(() => {});
+    };
+    check();
+    // Ook bij terugkeren naar de app (die blijft vaak uren open op de achtergrond).
+    document.addEventListener('visibilitychange', check);
+    return () => document.removeEventListener('visibilitychange', check);
   }, [authUser]);
   const runAuditCollect = async () => {
     setAuditPrompt('busy');
-    try {
-      const m = await import('./services/auditCollector');
-      const r = await m.runAppAuditCollect();
-      setAuditPrompt(r ? r.join(' · ') : 'hidden');
-    } catch (e: any) {
-      setAuditPrompt(`Ophalen mislukt: ${e?.message || e}`);
+    const out: string[] = [];
+    if (auditDue.collect) {
+      setAuditBusy('Surfline ophalen… Tik een Cloudflare-vinkje aan als dat verschijnt.');
+      try {
+        const m = await import('./services/auditCollector');
+        const r = await m.runAppAuditCollect();
+        if (r) out.push(...r);
+      } catch (e: any) {
+        out.push(`Ophalen mislukt: ${e?.message || e}`);
+      }
     }
+    if (auditDue.webcam) {
+      setAuditBusy('Webcam Maasvlakte: 60 s meten… Tik zo nodig op "Alles accepteren" of ▶.');
+      try {
+        const w = await import('./services/webcamMeasure');
+        const m = await w.runWebcamMeasurement(allSpots, st => setAuditBusy(`Webcam: ${st}`));
+        out.push(m.result.framesUsable
+          ? `webcam: ${m.result.waveFaceM ?? '?'} m (${m.result.heightClass ?? '?'}), ${m.result.framesUsable}/${m.frames} beelden bruikbaar`
+          : `webcam: opgeslagen, maar de branding was op geen beeld te zien`);
+      } catch (e: any) {
+        (await import('./services/webcamMeasure')).markWebcamHandled();
+        out.push(`webcam mislukt: ${e?.message || e}`);
+      }
+    }
+    setAuditPrompt(out.length ? out.join(' · ') : 'hidden');
   };
   const skipAuditCollect = async () => {
     setAuditPrompt('hidden');
-    (await import('./services/auditCollector')).markAppCollectHandled();
+    if (auditDue.collect) (await import('./services/auditCollector')).markAppCollectHandled();
+    if (auditDue.webcam) (await import('./services/webcamMeasure')).markWebcamHandled();
   };
 
   // Auth Listener
@@ -566,14 +601,14 @@ export default function App() {
             <div className="flex items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
               {auditPrompt === 'ask' ? (
                 <>
-                  <span><b>Audit:</b> Surfline &amp; surfnerd van vandaag ophalen? Er opent kort een browservenster.</span>
+                  <span><b>Audit:</b> {auditDue.collect && auditDue.webcam ? 'Surfline ophalen en de webcam Maasvlakte meten (60 s)?' : auditDue.webcam ? 'Webcam Maasvlakte meten (60 s)? Het is nu licht.' : 'Surfline van vandaag ophalen?'} Er opent kort een browservenster.</span>
                   <span className="flex shrink-0 gap-2">
                     <button onClick={runAuditCollect} className="px-3 py-1.5 rounded-full font-bold bg-slate-900 text-white cursor-pointer">Ophalen</button>
                     <button onClick={skipAuditCollect} className="px-2 py-1.5 font-bold text-amber-800 cursor-pointer">Niet nu</button>
                   </span>
                 </>
               ) : auditPrompt === 'busy' ? (
-                <span>Audit: bezig met ophalen… Tik een Cloudflare-vinkje aan als dat verschijnt.</span>
+                <span>Audit: {auditBusy || 'bezig…'}</span>
               ) : (
                 <>
                   <span className="font-mono">{auditPrompt}</span>

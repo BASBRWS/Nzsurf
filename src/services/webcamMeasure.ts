@@ -6,6 +6,7 @@ import { fetchSpotForecast } from './liveV2';
 import { SPOT_CATALOG, toSurfSpot } from '../data/spotCatalog';
 import { ForecastData, SurfSpot } from '../types';
 import { effectiveExposure } from '../utils/spotKnowledge';
+import { isDaylight } from '../utils/sun';
 
 /** Versie van de strandregels in de snapshot (zelfde als de audit: scripts/forecast-audit.ts). */
 const SNAP_ALGO_VERSION = '2026-11b';
@@ -370,6 +371,8 @@ Is de branding op geen enkel beeld te zien: framesUsable 0 en de rest null.`;
 export async function runWebcamMeasurement(userSpots: SurfSpot[], onStatus: (s: string) => void): Promise<WebcamMeasurement> {
   const videoId = getVideoId();
   const runAt = new Date();
+  // Meteen vastleggen: bij terugkeer uit het venster mag de app niet opnieuw om een meting vragen.
+  markWebcamHandled(runAt.getTime());
   // Verwachtingen ophalen terwijl de camera opneemt.
   const { frames, thumb } = await captureWebcamFrames(videoId, onStatus);
   if (frames.length < 4) throw new Error(`te weinig beelden (${frames.length})`);
@@ -390,8 +393,33 @@ export async function runWebcamMeasurement(userSpots: SurfSpot[], onStatus: (s: 
   else m.forecastError = errors[0] || 'onbekend';
   if (nearby.length) m.nearby = nearby;
   await setDoc(doc(db, 'auditRaw', `webcam_${m.runAt.replace(/[:.]/g, '-')}`), m);
+  markWebcamHandled(runAt.getTime());
   return m;
 }
+
+// ── Automatisch meten bij openen van de app ────────────────────────────────
+// De meting heeft een zichtbaar browservenster nodig (YouTube); echt op de achtergrond
+// kan Android dat niet. Daarom vraagt de app bij openen om te meten, als het licht is
+// en er de laatste uren geen meting (of "Niet nu") was. Winter: hooguit 2× per dag.
+const WEBCAM_LAST_KEY = 'nzs_webcam_last_attempt';
+const WEBCAM_GAP_H = 5;
+
+/** Is het nu licht bij de webcam en is de laatste poging lang genoeg geleden? */
+export function webcamDueNow(at = Date.now()): boolean {
+  if (!isDaylight(WEBCAM.lat, WEBCAM.lng, at)) return false;
+  try {
+    const last = Date.parse(localStorage.getItem(WEBCAM_LAST_KEY) || '');
+    return !Number.isFinite(last) || at - last > WEBCAM_GAP_H * 3600e3;
+  } catch { return true; }
+}
+
+/** Na een meting of "Niet nu": de komende uren niet opnieuw vragen. */
+export function markWebcamHandled(at = Date.now()) {
+  try { localStorage.setItem(WEBCAM_LAST_KEY, new Date(at).toISOString()); } catch { /* geen opslag */ }
+}
+
+/** Is het licht genoeg bij de webcam (voor de knop: waarschuwen in het donker)? */
+export const webcamLightNow = (at = Date.now()) => isDaylight(WEBCAM.lat, WEBCAM.lng, at);
 
 export async function loadWebcamMeasurements(): Promise<WebcamMeasurement[]> {
   const snap = await getDocs(query(collection(db, 'auditRaw'), where('kind', '==', 'webcam')));

@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Video, Loader2, Download } from 'lucide-react';
 import { AuditObsDoc, ObsPoint, toCsv } from '../utils/forecastAudit';
 import {
-  WebcamMeasurement, getVideoId, setVideoId, loadWebcamMeasurements, runWebcamMeasurement, webcamSpots, NEARBY_KM,
+  WebcamMeasurement, getVideoId, setVideoId, loadWebcamMeasurements, runWebcamMeasurement, webcamSpots, NEARBY_KM, webcamLightNow,
 } from '../services/webcamMeasure';
 import { webcamRow, summarizeWebcam, nearbyEstimates, buoyAt, siteHeightAt, maeVsWebcam } from '../utils/webcamVerify';
 import { collection, getDocs, query, where } from 'firebase/firestore';
@@ -220,6 +220,52 @@ export function WebcamPanel({ observations, onDownload, enabled, spots = [] }: {
           </button>
         </>
       )}
+    </div>
+  );
+}
+
+/**
+ * Altijd zichtbaar bovenaan de audit: wanneer was de laatste webcammeting, en (in de app)
+ * een knop om nu te meten. De volledige webcamtabel staat onder "Data verzamelen".
+ */
+export function WebcamQuick({ spots = [], enabled }: { spots?: SurfSpot[]; enabled: boolean }) {
+  const [last, setLast] = useState<string | null | undefined>(undefined);
+  const [run, setRun] = useState<{ busy: boolean; status?: string; error?: string }>({ busy: false });
+  useEffect(() => {
+    loadWebcamMeasurements().then(ms => setLast(ms[0]?.runAt ?? null)).catch(() => setLast(null));
+  }, []);
+  const ageH = last ? (Date.now() - Date.parse(last)) / 3600e3 : Infinity;
+  const when = last
+    ? new Date(last).toLocaleString('nl-NL', { timeZone: 'Europe/Amsterdam', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+    : last === null ? 'nog nooit' : '…';
+  const start = async () => {
+    setRun({ busy: true, status: 'starten…' });
+    try {
+      const m = await runWebcamMeasurement(spots, s => setRun(r => ({ ...r, status: s })));
+      setLast(m.runAt);
+      setRun({ busy: false, status: m.result.framesUsable
+        ? `✓ webcam ${fmt(m.result.waveFaceM)} m (${m.result.heightClass ?? '?'}) — ${m.result.framesUsable}/${m.frames} beelden bruikbaar`
+        : `✓ opgeslagen, maar de branding was op geen beeld goed te zien (${m.frames} beelden)` });
+    } catch (e: any) {
+      setRun({ busy: false, error: e?.message || String(e) });
+    }
+  };
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-[12px]">
+      <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 ${ageH < 30 ? 'border-emerald-300 text-emerald-800 bg-emerald-50' : 'border-amber-300 text-amber-900 bg-amber-50'}`}>
+        <span aria-hidden>{ageH < 30 ? '✓' : '!'}</span>webcam {when}
+      </span>
+      {enabled && (
+        <button disabled={run.busy} onClick={start}
+          className="min-h-[36px] text-xs font-bold px-3 rounded-full bg-slate-900 text-white inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50">
+          {run.busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Video className="w-3.5 h-3.5" />} Webcam nu meten (60 s)
+        </button>
+      )}
+      {enabled && !run.busy && !run.status && !run.error && !webcamLightNow() && (
+        <span className="text-slate-500">Het is donker bij de Maasvlakte; een meting heeft nu weinig zin.</span>
+      )}
+      {run.status && <span className="font-mono text-slate-700">{run.status}</span>}
+      {run.error && <span className="font-mono text-rose-700">✗ {run.error}</span>}
     </div>
   );
 }
